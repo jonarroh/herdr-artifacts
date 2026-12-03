@@ -20,14 +20,14 @@ command = ["cargo", "build", "--release"]
 # split|tab|zoomed|overlay`.
 [[panes]]
 id = "dashboard"
-title = "Artifacts"
+title = "Proyector"
 platforms = ["linux", "macos"]
 placement = "split"
 command = ["./target/release/proyector", "tui"]
 
 [[panes]]
 id = "dashboard-windows"
-title = "Artifacts"
+title = "Proyector"
 platforms = ["windows"]
 placement = "split"
 command = ["target/release/proyector.exe", "tui"]
@@ -35,12 +35,12 @@ command = ["target/release/proyector.exe", "tui"]
 # Command-palette / keybinding entry that opens the native window.
 [[actions]]
 id = "open"
-title = "Artifacts: open dashboard"
+title = "Proyector: open window"
 platforms = ["linux", "macos"]
 command = ["./target/release/proyector", "open"]
 
 [[actions]]
 id = "open-windows"
-title = "Artifacts: open dashboard"
+title = "Proyector: open window"
 platforms = ["windows"]
 command = ["target/release/proyector.exe", "open"]
