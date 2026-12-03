@@ -121,8 +121,19 @@ pub fn restrict(path: &Path, mode: u32) {
     }
 }
 
+/// Read `PROYECTOR_<name>`, falling back to the variable's name from before
+/// the rename (`HERDR_ARTIFACTS_<name>`). Blank values count as unset.
+pub fn env_var(name: &str) -> Option<String> {
+    [format!("PROYECTOR_{name}"), format!("HERDR_ARTIFACTS_{name}")]
+        .into_iter()
+        .find_map(|var| env::var(var).ok().filter(|v| !v.trim().is_empty()))
+}
+
+/// The state directory before the rename; adopted once if it is all there is.
+const OLD_HOME: &str = "herdr-artifacts";
+
 fn default_home() -> PathBuf {
-    if let Some(home) = env::var_os("HERDR_ARTIFACTS_HOME").filter(|v| !v.is_empty()) {
+    if let Some(home) = env_var("HOME") {
         return PathBuf::from(home);
     }
     #[cfg(windows)]
@@ -132,5 +143,14 @@ fn default_home() -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")));
-    base.unwrap_or_else(env::temp_dir).join("herdr-artifacts")
+    let base = base.unwrap_or_else(env::temp_dir);
+    let home = base.join("proyector");
+    let old = base.join(OLD_HOME);
+    if !home.exists() && old.is_dir() {
+        // Keep the history. If the old directory is in use, keep using it.
+        if fs::rename(&old, &home).is_err() {
+            return old;
+        }
+    }
+    home
 }

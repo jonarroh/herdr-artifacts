@@ -7,7 +7,7 @@ use std::sync::{Mutex, mpsc};
 
 use common::{TempHome, action, input, message, write_png};
 use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-use herdr_artifacts::{
+use proyector::{
     app::{App, IpcStatus},
     interaction::{Mode, clipboard::Method},
     protocol::{ArtifactPatch, Request, Response},
@@ -69,7 +69,7 @@ fn ch(app: &mut App, c: char) -> bool {
     press(app, KeyCode::Char(c))
 }
 
-fn at(id: &str, title: &str, body: &str, second: u32) -> herdr_artifacts::protocol::ArtifactInput {
+fn at(id: &str, title: &str, body: &str, second: u32) -> proyector::protocol::ArtifactInput {
     let mut a = message(id, title, body);
     // A fixed past date, so artifacts published "now" always sort after these.
     a.created_at = Some(format!("2026-01-01T10:00:{second:02}Z"));
@@ -81,9 +81,9 @@ fn empty_state_explains_how_to_publish() {
     let home = TempHome::new();
     let mut app = app(&home, |_| {});
     let text = screen(&mut app, 100, 24);
-    assert!(text.contains("HERDR ARTIFACTS"));
+    assert!(text.contains("PROYECTOR"));
     assert!(text.contains("No artifacts yet."));
-    assert!(text.contains("herdr-artifacts publish qr"));
+    assert!(text.contains("proyector publish qr"));
     assert!(text.contains("0 artifacts"));
 }
 
@@ -101,7 +101,7 @@ fn dashboard_layout_two_columns_history_footer() {
 
     // Header: project, agent, connection, count, image mode.
     let header = text.lines().next().unwrap();
-    for part in ["HERDR ARTIFACTS", "project demo", "agent claude", "● listening", "2 artifacts", "img halfblocks"] {
+    for part in ["PROYECTOR", "project demo", "agent claude", "● listening", "2 artifacts", "img halfblocks"] {
         assert!(header.contains(part), "header lacks {part:?}: {header}");
     }
     // Both cards share a row (two columns), QR is actually drawn.
@@ -131,9 +131,9 @@ fn narrow_terminals_show_one_card_and_tiny_ones_hide_history() {
 
     // The header drops whole fields by priority instead of cutting words.
     let header = |app: &mut App, width| screen(app, width, 20).lines().next().unwrap().trim_end().to_string();
-    assert_eq!(header(&mut app, 60), " HERDR ARTIFACTS   agent claude  ● listening  2 artifacts");
-    assert_eq!(header(&mut app, 44), " HERDR ARTIFACTS   ● listening  2 artifacts");
-    assert_eq!(header(&mut app, 20), " HERDR ARTIFACTS");
+    assert_eq!(header(&mut app, 60), " PROYECTOR   agent claude  ● listening  2 artifacts");
+    assert_eq!(header(&mut app, 44), " PROYECTOR   ● listening  2 artifacts");
+    assert_eq!(header(&mut app, 20), " PROYECTOR");
 }
 
 #[test]
@@ -180,7 +180,7 @@ fn approve_reject_sends_an_event_to_the_agent() {
 
     // "Rechazar" was published with confirm=true: it asks first.
     ch(&mut app, '2');
-    assert_eq!(app.ui.mode, Mode::Confirm(herdr_artifacts::interaction::Pending::Invoke(1)));
+    assert_eq!(app.ui.mode, Mode::Confirm(proyector::interaction::Pending::Invoke(1)));
     assert!(screen(&mut app, 100, 24).contains("Send 'Rechazar' to claude?"));
     ch(&mut app, 'n');
     assert!(read_events(&home.cfg, 0).unwrap().0.is_empty(), "cancelling sends nothing");

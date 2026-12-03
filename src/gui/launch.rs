@@ -58,7 +58,7 @@ pub fn open(cfg: &Config, id: Option<String>) -> Result<()> {
     let mut command = Command::new(env::current_exe()?);
     command
         .arg("window")
-        .env("HERDR_ARTIFACTS_HOME", &cfg.home)
+        .env("PROYECTOR_HOME", &cfg.home)
         // Do not keep the caller's directory in use while the window is open.
         .current_dir(&cfg.home)
         .stdin(Stdio::null())

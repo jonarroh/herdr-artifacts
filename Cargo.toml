@@ -1,5 +1,5 @@
 [package]
-name = "herdr-artifacts"
+name = "proyector"
 version = "0.1.0"
 edition = "2024"
 description = "Visual, interactive artifacts for Herdr agents, rendered natively in the terminal"
@@ -7,11 +7,11 @@ license = "MIT"
 repository = "https://github.com/jonarroh/herdr-artifacts"
 
 [lib]
-name = "herdr_artifacts"
+name = "proyector"
 path = "src/lib.rs"
 
 [[bin]]
-name = "herdr-artifacts"
+name = "proyector"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,4 +1,4 @@
-# Measures RAM and CPU of a running Herdr Artifacts viewer (Windows).
+# Measures RAM and CPU of a running Proyector viewer (Windows).
 #
 # Open the viewer pane first, then run:
 #   pwsh scripts/measure.ps1 [-IdleSeconds 30] [-Burst 50]
@@ -11,13 +11,13 @@
 param(
     [int]$IdleSeconds = 30,
     [int]$Burst = 50,
-    [string]$Exe = (Join-Path $PSScriptRoot '..\target\release\herdr-artifacts.exe')
+    [string]$Exe = (Join-Path $PSScriptRoot '..\target\release\proyector.exe')
 )
 
 $ErrorActionPreference = 'Stop'
 
 # The viewer is the long-lived process; CLI invocations exit in milliseconds.
-$viewer = Get-Process herdr-artifacts -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1
+$viewer = Get-Process proyector -ErrorAction SilentlyContinue | Sort-Object StartTime | Select-Object -First 1
 if (-not $viewer) { throw 'No running viewer found. Open the Artifacts pane in Herdr first.' }
 
 function Sample($label, [scriptblock]$work) {

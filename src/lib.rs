@@ -1,4 +1,4 @@
-//! Herdr Artifacts: visual, interactive artifacts for agents, shown in a
+//! Proyector: visual, interactive artifacts for agents, shown in a
 //! native window (or, on request, in a terminal pane).
 
 pub mod app;

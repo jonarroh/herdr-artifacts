@@ -1,10 +1,10 @@
-# Herdr plugin manifest for Herdr Artifacts.
+# Herdr plugin manifest for Proyector.
 # Format verified against Herdr 0.9.4-preview (https://herdr.dev/docs/preview/plugins/).
 # Runtime commands run with this directory as the working directory.
 # Ids must be unique per type even across platforms, hence the -windows variants.
 
-id = "local.herdr-artifacts"
-name = "Herdr Artifacts"
+id = "local.proyector"
+name = "Proyector"
 version = "0.1.0"
 min_herdr_version = "0.9.4"
 description = "Visual dashboard for agents: QR codes, images, messages, markdown, tables and charts with interactive actions, shown in a native window."
@@ -16,31 +16,31 @@ platforms = ["linux", "macos", "windows"]
 command = ["cargo", "build", "--release"]
 
 # Optional terminal viewer. The dashboard action below opens the native window
-# instead; these panes are only used by `herdr-artifacts open --placement
+# instead; these panes are only used by `proyector open --placement
 # split|tab|zoomed|overlay`.
 [[panes]]
 id = "dashboard"
 title = "Artifacts"
 platforms = ["linux", "macos"]
 placement = "split"
-command = ["./target/release/herdr-artifacts", "tui"]
+command = ["./target/release/proyector", "tui"]
 
 [[panes]]
 id = "dashboard-windows"
 title = "Artifacts"
 platforms = ["windows"]
 placement = "split"
-command = ["target/release/herdr-artifacts.exe", "tui"]
+command = ["target/release/proyector.exe", "tui"]
 
 # Command-palette / keybinding entry that opens the native window.
 [[actions]]
 id = "open"
 title = "Artifacts: open dashboard"
 platforms = ["linux", "macos"]
-command = ["./target/release/herdr-artifacts", "open"]
+command = ["./target/release/proyector", "open"]
 
 [[actions]]
 id = "open-windows"
 title = "Artifacts: open dashboard"
 platforms = ["windows"]
-command = ["target/release/herdr-artifacts.exe", "open"]
+command = ["target/release/proyector.exe", "open"]

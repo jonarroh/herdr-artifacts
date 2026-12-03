@@ -4,13 +4,13 @@
 
 Un único binario cumple dos papeles:
 
-- **Visor**: la ventana nativa (`herdr-artifacts window`, el modo por defecto) o, si se pide, la TUI (`herdr-artifacts tui`) en un pane. Ambos son dueños del mismo socket, así que los agentes no distinguen entre ellos.
-- **CLI** (`herdr-artifacts publish …`): lo que invocan los agentes desde cualquier pane.
+- **Visor**: la ventana nativa (`proyector window`, el modo por defecto) o, si se pide, la TUI (`proyector tui`) en un pane. Ambos son dueños del mismo socket, así que los agentes no distinguen entre ellos.
+- **CLI** (`proyector publish …`): lo que invocan los agentes desde cualquier pane.
 
 ```text
  agente (cualquier pane)                         pane del plugin
 ┌──────────────────────┐   1 línea JSON        ┌───────────────────────────────┐
-│ herdr-artifacts      │ ───────────────────▶  │ hilo IPC (accept bloqueante)  │
+│ proyector      │ ───────────────────▶  │ hilo IPC (accept bloqueante)  │
 │   publish / update   │   socket local        │        │ canal mpsc           │
 │                      │ ◀───────────────────  │        ▼                      │
 │                      │   1 línea JSON        │ hilo UI: valida, guarda,      │

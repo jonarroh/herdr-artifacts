@@ -39,6 +39,8 @@ Versión del protocolo: `1`.
 | `project_id`, `agent_id`, `status` | string | Opcionales | Hasta 64 caracteres; `status` es texto libre |
 | `content` | objeto | Obligatorio | Según `type`; tamaño máximo `max_payload_bytes` |
 | `actions` | array | Opcional | Hasta 9; ver sección 3 |
+| `risk` | string | Opcional | `low`, `medium` o `high`: qué está en juego si el usuario aprueba |
+| `reversible` | bool | Opcional | Si lo que disparan las acciones se puede deshacer |
 | `updated_at` | RFC 3339 | Lo gestiona el plugin | Presente tras la primera actualización |
 | `revision` | entero | Lo gestiona el plugin | Empieza en 1 y sube con cada cambio |
 | `response` | string | Lo gestiona el plugin | Id de la última acción elegida; se borra al actualizar |
@@ -120,10 +122,11 @@ De 1 a 32 columnas. Cada fila debe tener tantas celdas como columnas. Las celdas
 | `type` | `respond` (por defecto), `open_url` o `dismiss` |
 | `payload` | JSON libre; se devuelve tal cual en el evento |
 | `confirm` | Si es `true`, pide confirmación antes de ejecutar |
+| `danger` | Si es `true`, la acción es destructiva: se dibuja en rojo y aparte, y siempre pide confirmación |
 
 | Tipo | Efecto | Confirmación |
 | --- | --- | --- |
-| `respond` | Emite un evento `action_invoked` | Solo si `confirm` es `true` |
+| `respond` | Emite un evento `action_invoked` | Solo si `confirm` o `danger` es `true` |
 | `open_url` | Abre `payload.url` en el navegador y emite el evento | Siempre |
 | `dismiss` | Emite `artifact_dismissed` y borra el artifact | Siempre |
 
@@ -134,7 +137,7 @@ Cualquier otro tipo se rechaza al publicar. No existe una acción que ejecute co
 ## 4. Transporte IPC
 
 - **Linux / macOS**: socket de dominio Unix en `<home>/ipc.sock`.
-- **Windows**: named pipe `\\.\pipe\herdr-artifacts-<hash del home>`.
+- **Windows**: named pipe `\\.\pipe\proyector-<hash del home>`.
 
 Una conexión transporta una petición y una respuesta, cada una en una línea JSON terminada en `\n`.
 
@@ -152,7 +155,7 @@ Una conexión transporta una petición y una respuesta, cada una en una línea J
 | `show` | `id` (opcional) | Trae la ventana al frente y selecciona ese artifact. El visor de terminal responde `invalid` |
 | `ping` | — | Comprueba que el visor responde |
 
-`patch` admite `title`, `description`, `status`, `content` y `actions`. `content` se fusiona superficialmente con el existente: las claves enviadas sustituyen a las anteriores y el resto se conserva. `actions` reemplaza la lista completa.
+`patch` admite `title`, `description`, `status`, `content`, `actions`, `risk` y `reversible`. `content` se fusiona superficialmente con el existente: las claves enviadas sustituyen a las anteriores y el resto se conserva. `actions` reemplaza la lista completa.
 
 ```json
 { "v": 1, "token": "…", "op": "update", "id": "build", "patch": { "status": "done", "content": { "level": "success" } } }
@@ -207,8 +210,8 @@ El visor añade una línea JSON a `<home>/events.jsonl` por cada interacción re
 ### Leer eventos
 
 ```sh
-herdr-artifacts wait <id> [--timeout SEGUNDOS]   # el siguiente evento de ese artifact
-herdr-artifacts events [--follow] [--artifact ID]
+proyector wait <id> [--timeout SEGUNDOS]   # el siguiente evento de ese artifact
+proyector events [--follow] [--artifact ID]
 ```
 
 `wait` devuelve el primer evento cuyo `revision` sea igual o mayor que la revisión actual del artifact. Encuentra también respuestas dadas antes de empezar a esperar, así que no hay carrera entre publicar y esperar. Al actualizar el artifact sube la revisión y las respuestas anteriores dejan de contar: una actualización equivale a una pregunta nueva.

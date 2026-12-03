@@ -28,7 +28,7 @@ use crate::{
 };
 use session::{Ask, Effect, Session};
 
-const TITLE: &str = "Herdr Artifacts";
+const TITLE: &str = "Proyector";
 
 /// Show the native window until the user closes it. Returns immediately when
 /// another window is already open (it is brought to the front instead).
@@ -48,7 +48,7 @@ pub fn run(cfg: Config) -> Result<()> {
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title(TITLE)
-            .with_app_id("herdr-artifacts")
+            .with_app_id("proyector")
             .with_inner_size(initial)
             .with_min_inner_size(size::MIN)
             // A modal has to be visible: it floats above the terminal.
@@ -73,6 +73,8 @@ pub fn run(cfg: Config) -> Result<()> {
                 images: Default::default(),
                 title: String::new(),
                 history_open: false,
+                list: ListView::default(),
+                palette: None,
                 fitted,
             }))
         }),
@@ -152,7 +154,7 @@ struct Dialog {
 fn open_dialog(ask: Ask, frame: &eframe::Frame, ctx: egui::Context) -> Dialog {
     let future = AsyncMessageDialog::new()
         .set_parent(frame)
-        .set_level(MessageLevel::Warning)
+        .set_level(if ask.danger { MessageLevel::Error } else { MessageLevel::Warning })
         .set_title(TITLE)
         .set_description(&ask.question)
         .set_buttons(MessageButtons::YesNo)
@@ -167,6 +169,7 @@ fn open_dialog(ask: Ask, frame: &eframe::Frame, ctx: egui::Context) -> Dialog {
 }
 
 /// What the user asked for during one frame.
+#[derive(Clone)]
 enum Intent {
     Select(usize),
     Move(isize),
@@ -174,7 +177,20 @@ enum Intent {
     Dismiss,
     Copy(String),
     ToggleHistory,
+    ToggleCompact,
+    /// Show only one agent's slides, or every agent's.
+    Filter(Option<String>),
+    OpenPalette,
     Close,
+}
+
+/// How the history list is shown.
+#[derive(Default)]
+pub struct ListView {
+    /// One line per slide instead of two.
+    pub compact: bool,
+    /// Only this agent's slides.
+    pub filter: Option<String>,
 }
 
 struct Window {
@@ -184,6 +200,8 @@ struct Window {
     images: view::ImageSlot,
     title: String,
     history_open: bool,
+    list: ListView,
+    palette: Option<chrome::Palette>,
     fitted: Fitted,
 }
 
@@ -274,7 +292,7 @@ impl eframe::App for Window {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let mut intents = Vec::new();
-        if self.dialog.is_none() {
+        if self.dialog.is_none() && self.palette.is_none() {
             keys(ui, &self.session, &mut intents);
         }
         let enabled = self.dialog.is_none();
@@ -290,7 +308,7 @@ impl eframe::App for Window {
                 .exact_size(size::HISTORY_WIDTH)
                 .frame(bar(16, 12))
                 .show(ui, |ui| {
-                    ui.add_enabled_ui(enabled, |ui| chrome::history(ui, &self.session, &mut intents));
+                    ui.add_enabled_ui(enabled, |ui| chrome::history(ui, &self.session, &self.list, &mut intents));
                 });
         }
         egui::Panel::top("header").show_separator_line(false).frame(bar(14, 12)).show(ui, |ui| {
@@ -302,6 +320,12 @@ impl eframe::App for Window {
         egui::CentralPanel::default().frame(bar(0, 0)).show(ui, |ui| {
             ui.add_enabled_ui(enabled, |ui| artifact(ui, &self.session, &mut self.images));
         });
+        if let Some(state) = &mut self.palette {
+            let ctx = ui.ctx().clone();
+            if !chrome::palette(&ctx, state, &self.session, &self.list, self.history_open, &mut intents) {
+                self.palette = None;
+            }
+        }
 
         for intent in intents {
             let ask = match intent {
@@ -324,6 +348,22 @@ impl eframe::App for Window {
                     self.history_open = !self.history_open;
                     None
                 }
+                Intent::ToggleCompact => {
+                    self.list.compact = !self.list.compact;
+                    None
+                }
+                Intent::Filter(agent) => {
+                    self.list.filter = agent;
+                    // A filter is only useful where the list is visible.
+                    self.history_open |= self.list.filter.is_some();
+                    None
+                }
+                Intent::OpenPalette => {
+                    if self.dialog.is_none() {
+                        self.palette = Some(chrome::Palette::default());
+                    }
+                    None
+                }
                 Intent::Close => {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
                     None
@@ -341,6 +381,10 @@ fn keys(ui: &mut egui::Ui, session: &Session, intents: &mut Vec<Intent>) {
     const DIGITS: [Key; 9] =
         [Key::Num1, Key::Num2, Key::Num3, Key::Num4, Key::Num5, Key::Num6, Key::Num7, Key::Num8, Key::Num9];
     ui.input_mut(|input| {
+        // Before the bare letters, so Ctrl+K is never read as K.
+        if input.consume_key(Modifiers::COMMAND, Key::K) || input.consume_key(Modifiers::COMMAND, Key::P) {
+            intents.push(Intent::OpenPalette);
+        }
         let mut pressed = |key| input.consume_key(Modifiers::NONE, key);
         if pressed(Key::Escape) || pressed(Key::Q) {
             intents.push(Intent::Close);
@@ -353,6 +397,9 @@ fn keys(ui: &mut egui::Ui, session: &Session, intents: &mut Vec<Intent>) {
         }
         if pressed(Key::H) {
             intents.push(Intent::ToggleHistory);
+        }
+        if pressed(Key::M) {
+            intents.push(Intent::ToggleCompact);
         }
         if pressed(Key::D) || pressed(Key::Delete) {
             intents.push(Intent::Dismiss);
@@ -377,7 +424,12 @@ fn artifact(ui: &mut egui::Ui, session: &Session, images: &mut view::ImageSlot) 
         ui.set_min_size(ui.available_size());
         let Some(current) = session.current() else {
             ui.centered_and_justified(|ui| {
-                ui.label(RichText::new("No artifacts yet.\n\nherdr-artifacts publish message --body \"Done\"").weak());
+                ui.label(
+                    RichText::new(
+                        "Nothing on the projector yet.\n\nproyector publish message --body \"Done\"\n\nCtrl+K: command palette",
+                    )
+                    .weak(),
+                );
             });
             return;
         };

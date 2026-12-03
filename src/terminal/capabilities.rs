@@ -9,7 +9,7 @@ use std::env;
 
 use ratatui_image::picker::{Picker, ProtocolType};
 
-/// `HERDR_ARTIFACTS_IMAGE_PROTOCOL` values.
+/// `PROYECTOR_IMAGE_PROTOCOL` values.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ProtocolChoice {
     Auto,
@@ -66,7 +66,7 @@ impl Capabilities {
 /// Query the terminal. Must run after entering the alternate screen and
 /// before reading input events (the query reads its answer from stdin).
 pub fn detect() -> (Picker, Capabilities) {
-    let choice = parse_choice(env::var("HERDR_ARTIFACTS_IMAGE_PROTOCOL").ok().as_deref());
+    let choice = parse_choice(crate::config::env_var("IMAGE_PROTOCOL").as_deref());
     let mut picker = match choice {
         // No need to talk to the terminal when half-blocks are forced.
         ProtocolChoice::Force(ProtocolType::Halfblocks) => Picker::halfblocks(),

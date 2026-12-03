@@ -4,10 +4,10 @@
 set -e
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-HA="$ROOT/target/release/herdr-artifacts"
+HA="$ROOT/target/release/proyector"
 FX="$ROOT/tests/fixtures"
 [ -x "$HA" ] || { echo "Build first: cargo build --release" >&2; exit 1; }
-export HERDR_ARTIFACTS_AGENT=demo-agent
+export PROYECTOR_AGENT=demo-agent
 
 "$HA" publish qr --id demo-qr --title "Expo QR" --data "exp://192.168.1.100:8081" --description "Escanea para abrir la aplicación"
 "$HA" publish image "$ROOT/examples/sample.png" --id demo-image --title "Generated image"

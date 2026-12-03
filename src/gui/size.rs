@@ -153,6 +153,7 @@ mod tests {
             kind: "respond".into(),
             payload: Value::Null,
             confirm: false,
+            danger: false,
         };
         a.actions = vec![action("a"), action("b"), action("c")];
         let wide = preferred(&a, None, None, false);

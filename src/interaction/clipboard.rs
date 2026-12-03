@@ -4,10 +4,10 @@
 //! and elsewhere a standard tool fed through stdin (never a shell): `pbcopy`
 //! on macOS, `wl-copy` / `xclip` / `xsel` on Linux. If that fails we fall back to the OSC 52 escape
 //! sequence, which asks the terminal itself to set the clipboard (this is
-//! also what reaches the local machine over SSH). `HERDR_ARTIFACTS_CLIPBOARD`
+//! also what reaches the local machine over SSH). `PROYECTOR_CLIPBOARD`
 //! can force `osc52` or `native`.
 
-use std::{env, io};
+use std::io;
 
 #[cfg(not(windows))]
 use std::{
@@ -27,7 +27,7 @@ pub enum Method {
 }
 
 pub fn copy(text: &str) -> io::Result<Method> {
-    match env::var("HERDR_ARTIFACTS_CLIPBOARD").ok().as_deref() {
+    match crate::config::env_var("CLIPBOARD").as_deref() {
         Some("osc52") => osc52(text).map(|()| Method::Osc52),
         Some("native") => native(text).map(|()| Method::Native),
         _ => match native(text) {

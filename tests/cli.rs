@@ -11,7 +11,7 @@ use std::{
 };
 
 use common::{TempHome, fixture, write_png};
-use herdr_artifacts::{
+use proyector::{
     interaction::actions::{self, build_event},
     storage::Repository,
     transport::{self, ipc},
@@ -19,11 +19,11 @@ use herdr_artifacts::{
 use serde_json::{Value, json};
 
 fn run(home: &Path, args: &[&str]) -> Output {
-    Command::new(env!("CARGO_BIN_EXE_herdr-artifacts"))
+    Command::new(env!("CARGO_BIN_EXE_proyector"))
         .args(args)
-        .env("HERDR_ARTIFACTS_HOME", home)
-        .env("HERDR_ARTIFACTS_PROJECT", "cli-test")
-        .env("HERDR_ARTIFACTS_AGENT", "test-agent")
+        .env("PROYECTOR_HOME", home)
+        .env("PROYECTOR_PROJECT", "cli-test")
+        .env("PROYECTOR_AGENT", "test-agent")
         .output()
         .expect("binary runs")
 }

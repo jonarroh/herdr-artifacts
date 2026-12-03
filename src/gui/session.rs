@@ -8,7 +8,7 @@ use crate::{
     config::Config,
     error::Result,
     interaction::actions::{self, Outcome},
-    protocol::{Artifact, Content, Request, Response},
+    protocol::{Artifact, Content, Request, Response, Risk},
     storage::Repository,
     transport::{self, Change},
 };
@@ -29,6 +29,8 @@ pub struct Ask {
     pub revision: u32,
     pub pending: Pending,
     pub question: String,
+    /// Destructive: the dialog is drawn as a warning of the strongest kind.
+    pub danger: bool,
 }
 
 /// The artifact on screen, loaded and parsed.
@@ -179,12 +181,18 @@ impl Session {
             self.run(&artifact, Pending::Invoke(index));
             return None;
         }
-        let question = match action.kind.as_str() {
+        let mut question = match action.kind.as_str() {
             "open_url" => format!("Open this URL in your browser?\n\n{}", action.url().unwrap_or_default()),
-            "dismiss" => format!("'{}' will delete this artifact. Continue?", action.label),
+            "dismiss" => format!("'{}' will delete this slide. Continue?", action.label),
             _ => format!("Send '{}' to {}?", action.label, artifact.agent_id.as_deref().unwrap_or("the agent")),
         };
-        self.ask(Pending::Invoke(index), question)
+        // Repeat what is at stake: the dialog hides the window behind it.
+        let stakes = stakes(artifact);
+        if !stakes.is_empty() {
+            question = format!("{question}\n\n{}", stakes.join("\n"));
+        }
+        let danger = action.danger;
+        self.ask(Pending::Invoke(index), question, danger)
     }
 
     /// The user wants to delete the selected artifact; always confirmed.
@@ -196,12 +204,12 @@ impl Session {
             "Delete '{}'?\nThis removes it from the history.",
             self.current.as_ref()?.artifact.title
         );
-        self.ask(Pending::Dismiss, question)
+        self.ask(Pending::Dismiss, question, false)
     }
 
-    fn ask(&mut self, pending: Pending, question: String) -> Option<Ask> {
+    fn ask(&mut self, pending: Pending, question: String, danger: bool) -> Option<Ask> {
         let artifact = &self.current.as_ref()?.artifact;
-        let ask = Ask { artifact_id: artifact.id.clone(), revision: artifact.revision, pending, question };
+        let ask = Ask { artifact_id: artifact.id.clone(), revision: artifact.revision, pending, question, danger };
         self.asking = true;
         self.status = None;
         Some(ask)
@@ -217,7 +225,7 @@ impl Session {
             Ok(artifact) if artifact.revision == ask.revision => self.run(&artifact, ask.pending),
             _ => {
                 self.status =
-                    Some(("The artifact changed while you were deciding; nothing was done.".to_string(), true));
+                    Some(("The slide changed while you were deciding; nothing was done.".to_string(), true));
             }
         }
     }
@@ -234,4 +242,28 @@ impl Session {
         });
         self.keep_selection(previous);
     }
+}
+
+/// Whether an artifact is waiting for the user to choose one of its actions.
+pub fn is_waiting(actions: usize, response: Option<&str>) -> bool {
+    actions > 0 && response.is_none()
+}
+
+/// What the agent said is at stake, one line each: risk and reversibility.
+pub fn stakes(artifact: &Artifact) -> Vec<String> {
+    let mut lines = Vec::new();
+    if let Some(risk) = artifact.risk {
+        let risk = match risk {
+            Risk::Low => "low",
+            Risk::Medium => "medium",
+            Risk::High => "high",
+        };
+        lines.push(format!("Risk: {risk}"));
+    }
+    match artifact.reversible {
+        Some(false) => lines.push("This cannot be undone.".to_string()),
+        Some(true) => lines.push("This can be undone.".to_string()),
+        None => {}
+    }
+    lines
 }

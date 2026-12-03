@@ -1750,26 +1750,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2304e00983f87ffb38b55b444b5e3b60a884b5d30c0fca7d82fe33449bbe55ea"
 
 [[package]]
-name = "herdr-artifacts"
-version = "0.1.0"
-dependencies = [
- "clap",
- "crossterm",
- "eframe",
- "image",
- "interprocess",
- "pollster",
- "pulldown-cmark",
- "qrcode",
- "ratatui",
- "ratatui-image",
- "rfd",
- "serde",
- "serde_json",
- "windows-sys 0.61.2",
-]
-
-[[package]]
 name = "hermit-abi"
 version = "0.5.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3131,6 +3111,26 @@ name = "profiling"
 version = "1.0.18"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3d595e54a326bc53c1c197b32d295e14b169e3cfeaa8dc82b529f947fba6bcf5"
+
+[[package]]
+name = "proyector"
+version = "0.1.0"
+dependencies = [
+ "clap",
+ "crossterm",
+ "eframe",
+ "image",
+ "interprocess",
+ "pollster",
+ "pulldown-cmark",
+ "qrcode",
+ "ratatui",
+ "ratatui-image",
+ "rfd",
+ "serde",
+ "serde_json",
+ "windows-sys 0.61.2",
+]
 
 [[package]]
 name = "psm"

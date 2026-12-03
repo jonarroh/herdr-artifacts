@@ -1,4 +1,6 @@
-# Herdr Artifacts
+# Proyector
+
+> Antes se llamaba *Herdr Artifacts*. Se renombró para no confundirse con los artifacts de Claude: aquí el agente **proyecta** algo en una ventana para mostrártelo, y cada cosa proyectada es una *diapositiva* (en el protocolo y el CLI se sigue llamando `artifact`).
 
 Plugin para [Herdr](https://herdr.dev) que da a los agentes una superficie visual en una **ventana nativa**: códigos QR, imágenes, mensajes, Markdown, tablas, gráficas y código, con acciones interactivas cuya respuesta vuelve al agente.
 
@@ -7,7 +9,7 @@ La ventana es del sistema operativo (egui sobre OpenGL), flota encima de la term
 Así se ve el visor de terminal opcional:
 
 ```text
- HERDR ARTIFACTS   project my-project  agent claude  ● listening  8 artifacts  img halfblocks
+ PROYECTOR   project my-project  agent claude  ● listening  8 artifacts  img halfblocks
 ┌ # snippet.rs ──────────────────── [c] Copy  ┐┏ ● Deploy to production? ━━━━━━━━ [c] Copy  ┓
 │  │ rs                                       │┃El agente necesita tu aprobación             ┃
 │1 │ /// Suma dos números.                    │┃                                            ┃
@@ -44,7 +46,7 @@ En Windows sin las C++ Build Tools de Visual Studio sirve la toolchain GNU con M
 Para que los agentes encuentren el CLI desde cualquier pane, ponlo en el `PATH`:
 
 ```sh
-cargo install --path .         # instala herdr-artifacts en ~/.cargo/bin
+cargo install --path .         # instala proyector en ~/.cargo/bin
 ```
 
 ### Registrar el plugin en Herdr
@@ -55,12 +57,12 @@ herdr plugin link /ruta/a/herdr-artifacts
 
 `herdr plugin link` no compila: ejecuta antes `cargo build --release`. El manifiesto (`herdr-plugin.toml`) apunta al binario de `target/release/`.
 
-Para retirarlo: `herdr plugin unlink local.herdr-artifacts`.
+Para retirarlo: `herdr plugin unlink local.proyector`.
 
 ### Abrir la ventana
 
 ```sh
-herdr-artifacts open
+proyector open
 ```
 
 Abre la ventana nativa, o trae al frente la que ya está abierta. La ventana sigue viva aunque cierres el pane que la abrió, y se cierra con `q`, `Esc` o la X de la barra de título.
@@ -68,12 +70,12 @@ Abre la ventana nativa, o trae al frente la que ya está abierta. La ventana sig
 Un agente puede hacer que aparezca al publicar. Si ya estaba abierta, viene al frente mostrando ese artifact:
 
 ```sh
-herdr-artifacts publish qr --data "exp://192.168.1.100:8081" --show
+proyector publish qr --data "exp://192.168.1.100:8081" --show
 ```
 
 Sin `--show`, una ventana abierta muestra el artifact nuevo y solo parpadea en la barra de tareas, sin robar el foco.
 
-Si prefieres el visor dentro de la terminal, `open --placement split|tab|zoomed|overlay` abre un pane de Herdr (y `herdr-artifacts tui` lo ejecuta en la terminal actual). Solo puede haber un visor a la vez recibiendo publicaciones: cierra el de terminal antes de usar la ventana.
+Si prefieres el visor dentro de la terminal, `open --placement split|tab|zoomed|overlay` abre un pane de Herdr (y `proyector tui` lo ejecuta en la terminal actual). Solo puede haber un visor a la vez recibiendo publicaciones: cierra el de terminal antes de usar la ventana.
 
 Con un atajo de teclado, añadiendo a `config.toml` de Herdr (usa `open-windows` en Windows):
 
@@ -81,8 +83,8 @@ Con un atajo de teclado, añadiendo a `config.toml` de Herdr (usa `open-windows`
 [[keys.command]]
 key = "prefix+a"
 type = "plugin_action"
-command = "local.herdr-artifacts.open"
-description = "Abrir Herdr Artifacts"
+command = "local.proyector.open"
+description = "Abrir Proyector"
 ```
 
 Después: `herdr server reload-config`.
@@ -92,20 +94,20 @@ Después: `herdr server reload-config`.
 El CLI es la interfaz para cualquier agente; no depende de uno concreto. Cada comando imprime una línea JSON con el resultado.
 
 ```sh
-herdr-artifacts publish image ./qr.png --title "Expo QR"
+proyector publish image ./qr.png --title "Expo QR"
 
-herdr-artifacts publish message \
+proyector publish message \
   --title "Build completed" \
   --body "La compilación terminó correctamente" --level success
 
-herdr-artifacts publish markdown ./report.md --title "Architecture Report"
+proyector publish markdown ./report.md --title "Architecture Report"
 
-herdr-artifacts publish qr --data "exp://192.168.1.100:8081"
+proyector publish qr --data "exp://192.168.1.100:8081"
 
-herdr-artifacts publish code ./src/main.rs
-herdr-artifacts publish table ./build.csv            # .csv o .json
-herdr-artifacts publish chart --point build=38.4 --point test=12.9 --unit s
-herdr-artifacts publish json ./artifact.json         # contrato JSON completo
+proyector publish code ./src/main.rs
+proyector publish table ./build.csv            # .csv o .json
+proyector publish chart --point build=38.4 --point test=12.9 --unit s
+proyector publish json ./artifact.json         # contrato JSON completo
 ```
 
 ```json
@@ -119,9 +121,9 @@ Opciones comunes: `--id`, `--title`, `--description`, `--project`, `--agent`, `-
 ### Actualizar y eliminar
 
 ```sh
-herdr-artifacts publish message --id build --title "Build" --body "Compilando…" --status running
-herdr-artifacts update build --body "Terminó en 38 s" --level success --status done
-herdr-artifacts remove build
+proyector publish message --id build --title "Build" --body "Compilando…" --status running
+proyector update build --body "Terminó en 38 s" --level success --status done
+proyector remove build
 ```
 
 Publicar con un `--id` que ya existe reemplaza ese artifact conservando su fecha de creación.
@@ -129,13 +131,13 @@ Publicar con un `--id` que ya existe reemplaza ese artifact conservando su fecha
 ### Acciones y respuestas
 
 ```sh
-herdr-artifacts publish message --id deploy \
+proyector publish message --id deploy \
   --title "¿Desplegar a producción?" --body "La versión 1.4.2 está lista." \
   --action "approve:Aprobar" \
   --action "reject!:Rechazar" \
   --action "logs:Ver logs:open_url:http://localhost:8081/logs"
 
-herdr-artifacts wait deploy --timeout 300
+proyector wait deploy --timeout 300
 ```
 
 `wait` se bloquea hasta que el usuario elige una acción e imprime el evento:
@@ -144,15 +146,27 @@ herdr-artifacts wait deploy --timeout 300
 {"event_id":"evt-e165fedf8a81","type":"action_invoked","artifact_id":"deploy","revision":1,"action_id":"approve","action_type":"respond","agent_id":"claude","timestamp":"2026-11-25T04:23:05Z"}
 ```
 
-Sale con código `0` al recibir respuesta y `2` si vence el tiempo. `herdr-artifacts events --follow` transmite todos los eventos.
+Sale con código `0` al recibir respuesta y `2` si vence el tiempo. `proyector events --follow` transmite todos los eventos.
 
-Formato de `--action`: `id:etiqueta[:tipo[:url]]`. Un `!` tras el id exige confirmación. Tipos: `respond` (por defecto), `open_url`, `dismiss`.
+Formato de `--action`: `id:etiqueta[:tipo[:url]]`. Un `!` tras el id exige confirmación; `!!` marca la acción como **destructiva**: se dibuja en rojo, separada de las demás, y siempre pide confirmación. Tipos: `respond` (por defecto), `open_url`, `dismiss`.
+
+Para que la decisión sea informada, di qué está en juego. La ventana lo muestra junto a los botones y lo repite en el diálogo de confirmación:
+
+```sh
+proyector publish message --id drop \
+  --title "¿Borrar la tabla users en staging?" \
+  --body "La migración 0042 la recrea vacía. Hay 1.204 filas; el último respaldo es de hace 2 h." \
+  --risk high --reversible false \
+  --action "backup:Respaldar primero" --action "cancel:Cancelar" --action "drop!!:Borrar tabla"
+```
+
+`--risk` admite `low`, `medium` o `high`; `--reversible`, `true` o `false`. Los dos también existen en `update`.
 
 ### Otros comandos
 
 | Comando | Qué hace |
 | --- | --- |
-| `herdr-artifacts` / `window` | Ejecuta la ventana nativa en este proceso |
+| `proyector` / `window` | Ejecuta la ventana nativa en este proceso |
 | `tui` | Visor dentro de la terminal |
 | `list [--json]` | Lista los artifacts guardados |
 | `show <id>` | Imprime un artifact completo en JSON |
@@ -164,7 +178,13 @@ Formato de `--action`: `id:etiqueta[:tipo[:url]]`. Un `!` tras el id exige confi
 
 La ventana **cambia de tamaño según el artifact** (un aviso corto abre una ventana pequeña; código, tablas, imágenes o informes, una más grande) y sigue el tema claro u oscuro del sistema. Puedes redimensionarla a mano: solo vuelve a ajustarse al pasar a otro artifact o si su contenido cambia mucho.
 
-Las acciones son botones al pie; la primera respuesta aparece resaltada. Con más de un artifact, el botón `☰` (o `H`) abre el historial; se pone en color de aviso si hay otros esperando respuesta. **Delete**, `open_url`, `dismiss` y las acciones con `!` abren un diálogo Sí/No del sistema. Si el agente cambia o elimina el artifact mientras el diálogo está abierto, la respuesta se ignora.
+Las acciones son botones al pie; la primera respuesta aparece resaltada y las destructivas van aparte, en rojo. Encima de los botones, una barra dice quién espera tu decisión, el riesgo y si se puede deshacer. **Delete**, `open_url`, `dismiss` y las acciones con `!` o `!!` abren un diálogo Sí/No del sistema. Si el agente cambia o elimina el artifact mientras el diálogo está abierto, la respuesta se ignora.
+
+Con más de un artifact, el botón `☰` (o `H`) abre el historial. Lo que espera tu respuesta queda fijado arriba, en la sección **Waiting**; el resto va debajo, del más nuevo al más viejo. Cada entrada lleva una franja del color de su tipo y, debajo del título, el agente (con un color propio), el estado y la antigüedad. `M` lo compacta a una línea por entrada, y con clic derecho se muestra o borra una entrada. Si publican varios agentes, unos chips arriba filtran por agente.
+
+`Ctrl+K` abre la **paleta de comandos**: escribe para buscar una diapositiva por título, tipo o agente, o para ejecutar una acción, copiar, borrar, filtrar o cambiar la vista. `↑` `↓` para moverte, `Enter` para ejecutar.
+
+Los colores salen de una escala de 12 tonos (al estilo de Radix Colors, calculada en OKLCH) generada a partir de un único color de acento, `ACCENT` en `src/gui/theme.rs`. Así los colores de tipo, nivel y riesgo se leen igual en tema claro y oscuro, y los tests comprueban que el texto sobre cada tinte cumple el contraste WCAG AA.
 
 | Tecla | Acción |
 | --- | --- |
@@ -172,6 +192,8 @@ Las acciones son botones al pie; la primera respuesta aparece resaltada. Con má
 | `1`–`9` | Ejecutar una acción |
 | `c` | Copiar el texto |
 | `h` | Mostrar u ocultar el historial |
+| `m` | Historial compacto / cómodo |
+| `Ctrl+K` / `Ctrl+P` | Paleta de comandos |
 | `d` / `Supr` | Borrar, con confirmación |
 | `q` / `Esc` | Cerrar la ventana |
 
@@ -199,18 +221,20 @@ Todo el estado vive en un único directorio:
 
 | Sistema | Ruta por defecto |
 | --- | --- |
-| Windows | `%LOCALAPPDATA%\herdr-artifacts` |
-| Linux / macOS | `$XDG_STATE_HOME/herdr-artifacts` o `~/.local/state/herdr-artifacts` |
+| Windows | `%LOCALAPPDATA%\proyector` |
+| Linux / macOS | `$XDG_STATE_HOME/proyector` o `~/.local/state/proyector` |
 
-Variables de entorno:
+Si al arrancar no existe ese directorio pero sí el de antes del cambio de nombre (`herdr-artifacts`), se renombra para conservar el historial; si está en uso, se sigue usando el antiguo.
+
+Variables de entorno (las antiguas `HERDR_ARTIFACTS_*` se siguen leyendo si no están definidas las nuevas):
 
 | Variable | Efecto |
 | --- | --- |
-| `HERDR_ARTIFACTS_HOME` | Cambia el directorio de estado |
-| `HERDR_ARTIFACTS_PROJECT` | Proyecto por defecto al publicar (si no, el nombre del directorio actual) |
-| `HERDR_ARTIFACTS_AGENT` | Agente por defecto al publicar |
-| `HERDR_ARTIFACTS_IMAGE_PROTOCOL` | Fuerza `halfblocks`, `kitty`, `sixel` o `iterm2` (por defecto, detección automática) |
-| `HERDR_ARTIFACTS_CLIPBOARD` | Fuerza `native` u `osc52` para copiar |
+| `PROYECTOR_HOME` | Cambia el directorio de estado |
+| `PROYECTOR_PROJECT` | Proyecto por defecto al publicar (si no, el nombre del directorio actual) |
+| `PROYECTOR_AGENT` | Agente por defecto al publicar |
+| `PROYECTOR_IMAGE_PROTOCOL` | Fuerza `halfblocks`, `kitty`, `sixel` o `iterm2` (por defecto, detección automática) |
+| `PROYECTOR_CLIPBOARD` | Fuerza `native` u `osc52` para copiar |
 
 Límites, opcionales, en `<home>/config.json` (se muestran los valores por defecto):
 

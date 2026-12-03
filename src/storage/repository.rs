@@ -102,6 +102,8 @@ impl Repository {
             status: input.status,
             content: input.content,
             actions: input.actions,
+            risk: input.risk,
+            reversible: input.reversible,
             revision: previous.as_ref().map_or(1, |p| p.revision + 1),
             response: None,
         };

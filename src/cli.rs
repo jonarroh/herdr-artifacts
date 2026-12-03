@@ -18,11 +18,11 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     app,
-    config::Config,
+    config::{self, Config},
     error::{Error, Result},
     gui::{self, launch},
     protocol::{
-        Action, ArtifactInput, ArtifactPatch, Request, Response,
+        Action, ArtifactInput, ArtifactPatch, Request, Response, Risk,
         artifact::{ARTIFACT_TYPES, is_store_file_name},
     },
     storage::{self, Repository},
@@ -31,7 +31,7 @@ use crate::{
 };
 
 #[derive(Parser)]
-#[command(name = "herdr-artifacts", version, about = "Visual, interactive artifacts for Herdr agents, shown in a native window")]
+#[command(name = "proyector", version, about = "Visual, interactive artifacts for Herdr agents, shown in a native window")]
 pub struct Cli {
     #[command(subcommand)]
     pub command: Option<Cmd>,
@@ -91,18 +91,25 @@ pub struct Common {
     pub title: Option<String>,
     #[arg(long)]
     pub description: Option<String>,
-    /// Defaults to $HERDR_ARTIFACTS_PROJECT or the current directory name
+    /// Defaults to $PROYECTOR_PROJECT or the current directory name
     #[arg(long)]
     pub project: Option<String>,
-    /// Defaults to $HERDR_ARTIFACTS_AGENT
+    /// Defaults to $PROYECTOR_AGENT
     #[arg(long)]
     pub agent: Option<String>,
     /// Short free-form state, e.g. running, done
     #[arg(long)]
     pub status: Option<String>,
-    /// Action as id:label[:type[:url]]; append ! to the id to require confirmation
+    /// Action as id:label[:type[:url]]; append ! to the id to require
+    /// confirmation, or !! to mark it destructive (red, apart, always confirmed)
     #[arg(long = "action", value_name = "SPEC")]
     pub actions: Vec<String>,
+    /// What is at stake if the user approves: low, medium or high
+    #[arg(long, value_parser = ["low", "medium", "high"])]
+    pub risk: Option<String>,
+    /// Whether the actions' effect can be undone: true or false
+    #[arg(long, value_name = "BOOL")]
+    pub reversible: Option<bool>,
 }
 
 #[derive(Args)]
@@ -166,6 +173,12 @@ pub struct UpdateArgs {
     /// Remove all actions
     #[arg(long)]
     pub clear_actions: bool,
+    /// What is at stake if the user approves: low, medium or high
+    #[arg(long, value_parser = ["low", "medium", "high"])]
+    pub risk: Option<String>,
+    /// Whether the actions' effect can be undone: true or false
+    #[arg(long, value_name = "BOOL")]
+    pub reversible: Option<bool>,
     /// Shallow-merge this JSON object into the content
     #[arg(long, value_name = "JSON")]
     pub content: Option<String>,
@@ -348,10 +361,12 @@ pub fn build_input(cfg: &Config, args: PublishArgs) -> Result<ArtifactInput> {
     input.description = c.description.or(input.description);
     input.status = c.status.or(input.status);
     input.project_id = c.project.or(input.project_id).or_else(default_project);
-    input.agent_id = c.agent.or(input.agent_id).or_else(|| env_value("HERDR_ARTIFACTS_AGENT"));
+    input.agent_id = c.agent.or(input.agent_id).or_else(|| config::env_var("AGENT"));
     if !c.actions.is_empty() {
         input.actions = c.actions.iter().map(|s| parse_action(s)).collect::<Result<_>>()?;
     }
+    input.risk = c.risk.as_deref().and_then(Risk::parse).or(input.risk);
+    input.reversible = c.reversible.or(input.reversible);
     Ok(input)
 }
 
@@ -396,20 +411,24 @@ pub fn build_patch(cfg: &Config, args: UpdateArgs) -> Result<(String, ArtifactPa
         status: args.status,
         content: (!content.is_empty()).then_some(content),
         actions,
+        risk: args.risk.as_deref().and_then(Risk::parse),
+        reversible: args.reversible,
     };
     Ok((args.id, patch))
 }
 
-/// `id:label[:type[:url]]`, with `!` after the id to require confirmation.
+/// `id:label[:type[:url]]`, with `!` after the id to require confirmation and
+/// `!!` to mark the action destructive.
 pub fn parse_action(spec: &str) -> Result<Action> {
     let mut parts = spec.splitn(4, ':');
     let raw_id = parts.next().unwrap_or_default();
     let label = parts.next().ok_or_else(|| Error::Invalid(format!("action '{spec}' must be id:label[:type[:url]]")))?;
     let kind = parts.next().filter(|k| !k.is_empty()).unwrap_or("respond");
     let url = parts.next();
-    let (id, confirm) = match raw_id.strip_suffix('!') {
-        Some(id) => (id, true),
-        None => (raw_id, false),
+    let (id, confirm, danger) = match (raw_id.strip_suffix("!!"), raw_id.strip_suffix('!')) {
+        (Some(id), _) => (id, true, true),
+        (None, Some(id)) => (id, true, false),
+        (None, None) => (raw_id, false, false),
     };
     Ok(Action {
         id: id.to_string(),
@@ -417,6 +436,7 @@ pub fn parse_action(spec: &str) -> Result<Action> {
         kind: kind.to_string(),
         payload: url.map(|u| json!({"url": u})).unwrap_or_default(),
         confirm,
+        danger,
     })
 }
 
@@ -477,12 +497,9 @@ fn read_text(path: &Path, limit: u64) -> Result<String> {
     Ok(text)
 }
 
-fn env_value(name: &str) -> Option<String> {
-    env::var(name).ok().filter(|v| !v.trim().is_empty())
-}
 
 fn default_project() -> Option<String> {
-    env_value("HERDR_ARTIFACTS_PROJECT")
+    config::env_var("PROJECT")
         .or_else(|| env::current_dir().ok()?.file_name().map(|n| n.to_string_lossy().into_owned()))
 }
 
@@ -545,12 +562,12 @@ fn wait(cfg: &Config, id: &str, timeout: u64) -> Result<ExitCode> {
 
 fn doctor(cfg: &Config) -> Result<()> {
     let repo = Repository::open(cfg.clone())?;
-    println!("herdr-artifacts {}", env!("CARGO_PKG_VERSION"));
+    println!("proyector {}", env!("CARGO_PKG_VERSION"));
     println!("home            {}", cfg.home.display());
     println!("artifacts       {}", repo.metas().len());
     println!("viewer (ipc)    {}", if ipc::is_running(cfg) { "running" } else { "not running (publishes go to the store)" });
     println!("limits          {:?}", cfg.limits);
-    for var in ["TERM", "TERM_PROGRAM", "COLORTERM", "HERDR_ENV", "HERDR_PANE_ID", "HERDR_ARTIFACTS_IMAGE_PROTOCOL"] {
+    for var in ["TERM", "TERM_PROGRAM", "COLORTERM", "HERDR_ENV", "HERDR_PANE_ID", "PROYECTOR_IMAGE_PROTOCOL"] {
         println!("{var:<15} {}", env::var(var).unwrap_or_else(|_| "(unset)".into()));
     }
     if io::stdout().is_terminal() && io::stdin().is_terminal() {
@@ -567,7 +584,7 @@ fn doctor(cfg: &Config) -> Result<()> {
 /// Open a terminal viewer pane through Herdr's own CLI.
 fn open_pane(placement: &str) -> Result<ExitCode> {
     let herdr = env::var("HERDR_BIN_PATH").unwrap_or_else(|_| "herdr".into());
-    let plugin = env::var("HERDR_PLUGIN_ID").unwrap_or_else(|_| "local.herdr-artifacts".into());
+    let plugin = env::var("HERDR_PLUGIN_ID").unwrap_or_else(|_| "local.proyector".into());
     // Pane ids are per platform in the manifest (ids must be unique).
     let entrypoint = if cfg!(windows) { "dashboard-windows" } else { "dashboard" };
     let mut cmd = std::process::Command::new(herdr);
@@ -588,7 +605,9 @@ mod tests {
         let a = parse_action("approve:Aprobar").unwrap();
         assert_eq!((a.id.as_str(), a.label.as_str(), a.kind.as_str(), a.confirm), ("approve", "Aprobar", "respond", false));
         let a = parse_action("reject!:Rechazar").unwrap();
-        assert!(a.confirm && a.id == "reject");
+        assert!(a.confirm && !a.danger && a.id == "reject");
+        let a = parse_action("wipe!!:Borrar todo").unwrap();
+        assert!(a.confirm && a.danger && a.id == "wipe");
         let a = parse_action("open:Abrir:open_url:http://localhost:8081/a?b=1").unwrap();
         assert_eq!(a.kind, "open_url");
         assert_eq!(a.url(), Some("http://localhost:8081/a?b=1"));

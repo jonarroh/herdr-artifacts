@@ -48,6 +48,12 @@ pub struct Artifact {
     pub content: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
+    /// How much is at stake if the user approves; shown next to the actions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Risk>,
+    /// Whether what the actions trigger can be undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversible: Option<bool>,
     /// Incremented on every update; lets agents correlate responses.
     #[serde(default)]
     pub revision: u32,
@@ -68,6 +74,9 @@ pub struct Action {
     /// Ask the user before running. `open_url` and `dismiss` always ask.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm: bool,
+    /// Destructive: drawn apart in red, and always confirmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub danger: bool,
 }
 
 fn default_action_type() -> String {
@@ -76,7 +85,7 @@ fn default_action_type() -> String {
 
 impl Action {
     pub fn needs_confirmation(&self) -> bool {
-        self.confirm || self.kind != "respond"
+        self.confirm || self.danger || self.kind != "respond"
     }
 
     pub fn url(&self) -> Option<&str> {
@@ -107,6 +116,10 @@ pub struct ArtifactInput {
     pub content: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Risk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversible: Option<bool>,
 }
 
 /// Partial update. `content` is shallow-merged into the existing object.
@@ -122,6 +135,10 @@ pub struct ArtifactPatch {
     pub content: Option<Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<Action>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Risk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversible: Option<bool>,
 }
 
 impl ArtifactPatch {
@@ -147,6 +164,12 @@ impl ArtifactPatch {
         }
         if let Some(v) = self.actions {
             artifact.actions = v;
+        }
+        if let Some(v) = self.risk {
+            artifact.risk = Some(v);
+        }
+        if let Some(v) = self.reversible {
+            artifact.reversible = Some(v);
         }
     }
 }
@@ -186,6 +209,26 @@ impl From<&Artifact> for ArtifactMeta {
             revision: a.revision,
             actions: a.actions.len(),
             response: a.response.clone(),
+        }
+    }
+}
+
+/// How much is at stake in an approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Risk {
+    Low,
+    Medium,
+    High,
+}
+
+impl Risk {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            _ => None,
         }
     }
 }
@@ -537,6 +580,8 @@ mod tests {
             status: None,
             content,
             actions: vec![],
+            risk: None,
+            reversible: None,
             revision: 0,
             response: None,
         }

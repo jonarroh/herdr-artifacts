@@ -3,7 +3,7 @@
 mod common;
 
 use common::{TempHome, action, message};
-use herdr_artifacts::{
+use proyector::{
     gui::session::{Effect, Pending, Session},
     protocol::{ArtifactInput, ArtifactPatch, Request, Response},
     storage::{Repository, read_events},
@@ -139,4 +139,23 @@ fn dismiss_is_confirmed_and_selects_a_neighbour() {
     s.resolve(&ask, true);
     assert!(s.current().is_none());
     assert_eq!(s.request_dismiss(), None);
+}
+
+#[test]
+fn destructive_actions_always_ask_and_repeat_what_is_at_stake() {
+    let home = TempHome::new();
+    let mut wipe = action("wipe", "Wipe", "respond", Value::Null, false);
+    wipe.danger = true;
+    let input = ArtifactInput {
+        actions: vec![action("keep", "Keep", "respond", Value::Null, false), wipe],
+        risk: Some(proyector::protocol::Risk::High),
+        reversible: Some(false),
+        ..message("db", "Drop the table?", "users")
+    };
+    let mut s = session(&home, vec![input]);
+    let ask = s.request_action(1).expect("a destructive action is always confirmed");
+    assert!(ask.danger);
+    assert!(ask.question.contains("Risk: high") && ask.question.contains("cannot be undone"), "{}", ask.question);
+    s.resolve(&ask, false);
+    assert!(events(&home).is_empty(), "answering no sends nothing");
 }
