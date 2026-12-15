@@ -3,7 +3,7 @@
 mod common;
 
 use common::{TempHome, input, message, write_png};
-use herdr_artifacts::{
+use proyector::{
     config::Limits,
     interaction::actions::build_event,
     protocol::ArtifactPatch,

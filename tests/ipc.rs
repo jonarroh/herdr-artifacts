@@ -5,7 +5,7 @@ mod common;
 use std::{sync::mpsc, thread};
 
 use common::{TempHome, message};
-use herdr_artifacts::{
+use proyector::{
     config::Config,
     protocol::{ArtifactPatch, Request, Response},
     storage::Repository,

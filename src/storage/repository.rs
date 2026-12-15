@@ -12,11 +12,13 @@ use std::{
     path::{Path, PathBuf},
 };
 
+use serde_json::Value;
+
 use crate::{
     config::Config,
     error::{Error, Result},
-    protocol::{Artifact, ArtifactInput, ArtifactMeta, ArtifactPatch, Content, UserEvent},
-    time,
+    protocol::{Artifact, ArtifactInput, ArtifactMeta, ArtifactPatch, Content, UserEvent, artifact::FILE_TYPES},
+    secrets, time,
 };
 
 const EVENTS_ROTATE_BYTES: u64 = 2 * 1024 * 1024;
@@ -102,6 +104,8 @@ impl Repository {
             status: input.status,
             content: input.content,
             actions: input.actions,
+            risk: input.risk,
+            reversible: input.reversible,
             revision: previous.as_ref().map_or(1, |p| p.revision + 1),
             response: None,
         };
@@ -136,14 +140,17 @@ impl Repository {
     }
 
     fn store(&mut self, artifact: &mut Artifact, previous: Option<&Artifact>) -> Result<ArtifactMeta> {
+        redact_secrets(artifact);
         let content = artifact.validate(&self.cfg.limits)?;
-        if let Content::Image { source } = &content {
-            self.check_image(source)?;
+        match &content {
+            Content::Image { source } => self.check_image(source)?,
+            Content::Video { source } | Content::Audio { source } => self.check_media(source)?,
+            _ => {}
         }
         let meta = self.write_artifact(artifact)?;
-        // The old image file is unreferenced once the new version is stored.
-        if let Some(old) = previous.and_then(image_source)
-            && image_source(artifact) != Some(old) {
+        // The old file is unreferenced once the new version is stored.
+        if let Some(old) = previous.and_then(file_source)
+            && file_source(artifact) != Some(old) {
                 let _ = fs::remove_file(self.cfg.files_dir().join(old));
             }
         self.prune();
@@ -181,7 +188,7 @@ impl Repository {
     }
 
     fn delete_files(&self, artifact: &Artifact) {
-        if let Some(source) = image_source(artifact) {
+        if let Some(source) = file_source(artifact) {
             let _ = fs::remove_file(self.cfg.files_dir().join(source));
         }
         let _ = fs::remove_file(self.meta_path(&artifact.id));
@@ -206,6 +213,20 @@ impl Repository {
         let max = self.cfg.limits.max_image_dimension;
         if w > max || h > max {
             return Err(Error::TooLarge(format!("image is {w}x{h}, limit is {max}x{max}")));
+        }
+        Ok(())
+    }
+
+    /// A video or audio artifact must point at a regular, size-bounded file
+    /// inside `files/`. Its content is checked by the player, not here.
+    fn check_media(&self, source: &str) -> Result<()> {
+        let path = self.cfg.files_dir().join(source);
+        let meta = fs::symlink_metadata(&path).map_err(|_| Error::Invalid(format!("media file '{source}' is not in the store")))?;
+        if !meta.is_file() {
+            return Err(Error::invalid("media source is not a regular file"));
+        }
+        if meta.len() > self.cfg.limits.max_media_bytes {
+            return Err(Error::TooLarge(format!("media is {} bytes, limit is {}", meta.len(), self.cfg.limits.max_media_bytes)));
         }
         Ok(())
     }
@@ -237,21 +258,62 @@ fn sort_key(meta: &ArtifactMeta) -> (u64, String) {
     (time::parse_rfc3339_millis(&meta.created_at).unwrap_or(0), meta.id.clone())
 }
 
-fn image_source(artifact: &Artifact) -> Option<&str> {
-    (artifact.kind == "image").then(|| artifact.content.get("source")?.as_str()).flatten()
+/// The store file an image, video or audio artifact points at.
+fn file_source(artifact: &Artifact) -> Option<&str> {
+    FILE_TYPES.contains(&artifact.kind.as_str()).then(|| artifact.content.get("source")?.as_str()).flatten()
+}
+
+/// Mask the values of the secrets kept in the Windows Credential Manager
+/// wherever they appear in an artifact's text: a secret must never end up on
+/// screen or on disk because an agent pasted it into a report.
+fn redact_secrets(artifact: &mut Artifact) {
+    let values = secrets::values();
+    if values.is_empty() {
+        return;
+    }
+    fn walk(value: &mut Value, values: &[String]) {
+        match value {
+            Value::String(s) => {
+                if let Some(masked) = secrets::redact(s, values) {
+                    *s = masked;
+                }
+            }
+            Value::Array(items) => items.iter_mut().for_each(|v| walk(v, values)),
+            Value::Object(map) => map.values_mut().for_each(|v| walk(v, values)),
+            _ => {}
+        }
+    }
+    walk(&mut artifact.content, &values);
+    for field in [&mut artifact.title, artifact.description.get_or_insert_default()] {
+        if let Some(masked) = secrets::redact(field, &values) {
+            *field = masked;
+        }
+    }
+    if artifact.description.as_deref() == Some("") {
+        artifact.description = None;
+    }
 }
 
 /// Copy a user-supplied image into the store and return its new file name.
 /// The source must be a regular file within the size limit; its content is
 /// verified later by [`Repository::publish`].
 pub fn ingest_file(cfg: &Config, source: &Path) -> Result<String> {
+    ingest(cfg, source, "image")
+}
+
+/// Copy a user-supplied image, video or audio file into the store.
+pub fn ingest(cfg: &Config, source: &Path, kind: &str) -> Result<String> {
     cfg.ensure_dirs()?;
     let meta = fs::metadata(source).map_err(|e| Error::Invalid(format!("cannot read {}: {e}", source.display())))?;
     if !meta.is_file() {
         return Err(Error::Invalid(format!("{} is not a regular file", source.display())));
     }
-    if meta.len() > cfg.limits.max_file_bytes {
-        return Err(Error::TooLarge(format!("{} is {} bytes, limit is {}", source.display(), meta.len(), cfg.limits.max_file_bytes)));
+    let (limit, prefix) = match kind {
+        "video" | "audio" => (cfg.limits.max_media_bytes, "media"),
+        _ => (cfg.limits.max_file_bytes, "img"),
+    };
+    if meta.len() > limit {
+        return Err(Error::TooLarge(format!("{} is {} bytes, limit is {limit}", source.display(), meta.len())));
     }
     let ext: String = source
         .extension()
@@ -259,7 +321,7 @@ pub fn ingest_file(cfg: &Config, source: &Path) -> Result<String> {
         .map(|e| e.chars().filter(char::is_ascii_alphanumeric).take(8).collect::<String>().to_ascii_lowercase())
         .filter(|e| !e.is_empty())
         .unwrap_or_else(|| "bin".to_string());
-    let name = format!("img-{}.{ext}", random_hex(8));
+    let name = format!("{prefix}-{}.{ext}", random_hex(8));
     fs::copy(source, cfg.files_dir().join(&name))?;
     Ok(name)
 }

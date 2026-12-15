@@ -14,7 +14,17 @@ use crate::{
     time,
 };
 
-pub const ARTIFACT_TYPES: [&str; 7] = ["image", "qr", "message", "markdown", "table", "chart", "code"];
+pub const ARTIFACT_TYPES: [&str; 12] = [
+    "image", "qr", "message", "markdown", "table", "chart", "code", "mermaid", "excalidraw", "video", "audio", "secret",
+];
+/// File extensions accepted for video and audio, so a "video" can never be
+/// a program or script in disguise.
+pub const VIDEO_EXTENSIONS: [&str; 13] =
+    ["mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "ts", "ogv", "3gp"];
+pub const AUDIO_EXTENSIONS: [&str; 12] = ["mp3", "wav", "flac", "ogg", "oga", "opus", "m4a", "aac", "wma", "aiff", "aif", "mka"];
+
+/// Types whose content points at a file in the store's `files/` directory.
+pub const FILE_TYPES: [&str; 3] = ["image", "video", "audio"];
 pub const ACTION_TYPES: [&str; 3] = ["respond", "open_url", "dismiss"];
 
 const MAX_ID: usize = 64;
@@ -48,6 +58,12 @@ pub struct Artifact {
     pub content: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
+    /// How much is at stake if the user approves; shown next to the actions.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Risk>,
+    /// Whether what the actions trigger can be undone.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversible: Option<bool>,
     /// Incremented on every update; lets agents correlate responses.
     #[serde(default)]
     pub revision: u32,
@@ -68,6 +84,9 @@ pub struct Action {
     /// Ask the user before running. `open_url` and `dismiss` always ask.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub confirm: bool,
+    /// Destructive: drawn apart in red, and always confirmed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub danger: bool,
 }
 
 fn default_action_type() -> String {
@@ -76,7 +95,7 @@ fn default_action_type() -> String {
 
 impl Action {
     pub fn needs_confirmation(&self) -> bool {
-        self.confirm || self.kind != "respond"
+        self.confirm || self.danger || self.kind != "respond"
     }
 
     pub fn url(&self) -> Option<&str> {
@@ -107,6 +126,10 @@ pub struct ArtifactInput {
     pub content: Value,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub actions: Vec<Action>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Risk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversible: Option<bool>,
 }
 
 /// Partial update. `content` is shallow-merged into the existing object.
@@ -122,6 +145,10 @@ pub struct ArtifactPatch {
     pub content: Option<Map<String, Value>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub actions: Option<Vec<Action>>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub risk: Option<Risk>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reversible: Option<bool>,
 }
 
 impl ArtifactPatch {
@@ -147,6 +174,12 @@ impl ArtifactPatch {
         }
         if let Some(v) = self.actions {
             artifact.actions = v;
+        }
+        if let Some(v) = self.risk {
+            artifact.risk = Some(v);
+        }
+        if let Some(v) = self.reversible {
+            artifact.reversible = Some(v);
         }
     }
 }
@@ -190,6 +223,26 @@ impl From<&Artifact> for ArtifactMeta {
     }
 }
 
+/// How much is at stake in an approval.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Risk {
+    Low,
+    Medium,
+    High,
+}
+
+impl Risk {
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "low" => Some(Self::Low),
+            "medium" => Some(Self::Medium),
+            "high" => Some(Self::High),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Level {
@@ -225,6 +278,16 @@ pub enum Content {
     Table { columns: Vec<String>, rows: Vec<Vec<String>> },
     Chart { style: ChartStyle, points: Vec<ChartPoint>, unit: Option<String> },
     Code { language: Option<String>, text: String },
+    /// Mermaid source; drawn in the window's theme when shown.
+    Mermaid { text: String },
+    /// An Excalidraw scene (`elements`, `appState`, `files`), already checked.
+    Excalidraw { scene: Value },
+    /// `source` is a bare file name inside `files/`, played by the window.
+    Video { source: String },
+    Audio { source: String },
+    /// Asks the user for a secret, which goes to the Windows Credential
+    /// Manager under `name`. The artifact never holds the value.
+    Secret { name: String, prompt: Option<String> },
 }
 
 #[derive(Deserialize)]
@@ -248,6 +311,12 @@ struct TextC {
     language: Option<String>,
 }
 #[derive(Deserialize)]
+struct SecretC {
+    name: String,
+    #[serde(default)]
+    prompt: Option<String>,
+}
+#[derive(Deserialize)]
 struct TableC {
     columns: Vec<String>,
     #[serde(default)]
@@ -269,7 +338,9 @@ impl Content {
     pub fn copy_text(&self) -> Option<String> {
         match self {
             Content::Message { body, .. } => Some(body.clone()),
-            Content::Markdown { text } | Content::Code { text, .. } => Some(text.clone()),
+            Content::Markdown { text } | Content::Code { text, .. } | Content::Mermaid { text } => Some(text.clone()),
+            // Pasting this into excalidraw.com recreates the drawing.
+            Content::Excalidraw { scene } => Some(crate::diagram::excalidraw::clipboard(scene)),
             Content::Qr { data } => Some(data.clone()),
             Content::Table { columns, rows } => {
                 let mut out = columns.join("\t");
@@ -279,7 +350,11 @@ impl Content {
                 }
                 Some(out)
             }
-            Content::Image { .. } | Content::Chart { .. } => None,
+            Content::Image { .. }
+            | Content::Chart { .. }
+            | Content::Video { .. }
+            | Content::Audio { .. }
+            | Content::Secret { .. } => None,
         }
     }
 
@@ -322,6 +397,43 @@ impl Content {
                     language: c.language.map(|l| clean_line(&l)).filter(|l| !l.is_empty()),
                     text: clean_text(&c.text),
                 }
+            }
+            "mermaid" => {
+                let c: TextC = de(kind, content)?;
+                let text = clean_text(&c.text);
+                crate::diagram::mermaid::validate(&text).map_err(Error::Invalid)?;
+                Content::Mermaid { text }
+            }
+            "excalidraw" => {
+                // `{"scene": <.excalidraw file>}`, or the scene itself.
+                let scene = content.get("scene").cloned().unwrap_or_else(|| content.clone());
+                crate::diagram::excalidraw::parse(&scene).map_err(Error::Invalid)?;
+                Content::Excalidraw { scene }
+            }
+            "video" | "audio" => {
+                let c: ImageC = de(kind, content)?;
+                if !is_store_file_name(&c.source) {
+                    return Err(Error::Invalid(format!(
+                        "{kind} content.source must be a file name inside the store (publish {kind} through the CLI)"
+                    )));
+                }
+                let allowed: &[&str] = if kind == "video" { &VIDEO_EXTENSIONS } else { &AUDIO_EXTENSIONS };
+                let ext = c.source.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+                if !allowed.contains(&ext.as_str()) {
+                    return Err(Error::Invalid(format!("{kind} files must be one of: {}", allowed.join(", "))));
+                }
+                if kind == "video" { Content::Video { source: c.source } } else { Content::Audio { source: c.source } }
+            }
+            "secret" => {
+                let c: SecretC = de(kind, content)?;
+                if !is_valid_id(&c.name) {
+                    return Err(Error::invalid("secret content.name must be 1..=64 chars of [A-Za-z0-9._-]"));
+                }
+                let prompt = c.prompt.map(|p| clean_text(&p)).filter(|p| !p.trim().is_empty());
+                if prompt.as_ref().is_some_and(|p| p.chars().count() > MAX_DESCRIPTION) {
+                    return Err(Error::Invalid(format!("secret prompt is longer than {MAX_DESCRIPTION} characters")));
+                }
+                Content::Secret { name: c.name, prompt }
             }
             "table" => {
                 let c: TableC = de(kind, content)?;
@@ -537,6 +649,8 @@ mod tests {
             status: None,
             content,
             actions: vec![],
+            risk: None,
+            reversible: None,
             revision: 0,
             response: None,
         }
@@ -569,6 +683,11 @@ mod tests {
             ("code", json!({"text": "fn main() {}", "language": "rust"})),
             ("table", json!({"columns": ["a", "b"], "rows": [[1, "x"], [null, true]]})),
             ("chart", json!({"style": "line", "points": [{"label": "a", "value": 1.5}]})),
+            ("mermaid", json!({"text": "flowchart LR\n  A --> B"})),
+            ("excalidraw", json!({"scene": {"elements": [{"type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10}]}})),
+            ("video", json!({"source": "media-1.mp4"})),
+            ("audio", json!({"source": "media-2.mp3"})),
+            ("secret", json!({"name": "github-token", "prompt": "Token con permiso repo"})),
         ];
         for (kind, content) in cases {
             base(kind, content).validate(&l).unwrap_or_else(|e| panic!("{kind}: {e}"));
@@ -583,6 +702,12 @@ mod tests {
         assert!(base("qr", json!({"data": "a\u{1b}[2J"})).validate(&l).is_err());
         assert!(base("table", json!({"columns": ["a"], "rows": [[1, 2]]})).validate(&l).is_err());
         assert!(base("chart", json!({"points": []})).validate(&l).is_err());
+        assert!(base("mermaid", json!({"text": "not a diagram"})).validate(&l).is_err());
+        assert!(base("excalidraw", json!({"scene": {"elements": []}})).validate(&l).is_err());
+        assert!(base("secret", json!({"name": "../x"})).validate(&l).is_err());
+        assert!(base("video", json!({"source": "../x.mp4"})).validate(&l).is_err());
+        assert!(base("video", json!({"source": "media-1.exe"})).validate(&l).is_err());
+        assert!(base("audio", json!({"source": "media-1.mp4.bat"})).validate(&l).is_err());
         for source in ["../secret.png", "/etc/passwd", "C:\\x.png", "a/b.png", ".hidden", ""] {
             assert!(base("image", json!({"source": source})).validate(&l).is_err(), "{source}");
         }
@@ -657,6 +782,12 @@ mod tests {
         assert_eq!(text("table", json!({"columns": ["a", "b"], "rows": [[1, 2]]})).as_deref(), Some("a\tb\n1\t2"));
         assert_eq!(text("chart", json!({"points": [{"label": "a", "value": 1}]})), None);
         assert_eq!(text("image", json!({"source": "x.png"})), None);
+        assert_eq!(text("mermaid", json!({"text": "graph TD\nA-->B"})).as_deref(), Some("graph TD\nA-->B"));
+        assert!(text("excalidraw", json!({"scene": {"elements": [{"type": "ellipse", "width": 5, "height": 5}]}}))
+            .unwrap()
+            .contains("excalidraw/clipboard"));
+        assert_eq!(text("secret", json!({"name": "k"})), None);
+        assert_eq!(text("audio", json!({"source": "a.mp3"})), None);
     }
 
     #[test]

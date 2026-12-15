@@ -4,11 +4,11 @@
 
 Al arrancar, tras entrar en la pantalla alternativa y antes de leer teclas, el visor consulta al terminal (mediante `ratatui-image`) qué protocolo gráfico soporta y el tamaño de celda en píxeles.
 
-1. Si `HERDR_ARTIFACTS_IMAGE_PROTOCOL` está definida, se usa ese modo.
+1. Si `PROYECTOR_IMAGE_PROTOCOL` está definida, se usa ese modo.
 2. Si el terminal responde a la consulta, se usa lo que anuncia: Kitty, Sixel o iTerm2.
 3. Si no responde, se usa el fallback Unicode de medios bloques.
 
-El modo activo se ve en la cabecera (`img halfblocks`, `img kitty`…) y en `herdr-artifacts doctor`.
+El modo activo se ve en la cabecera (`img halfblocks`, `img kitty`…) y en `proyector doctor`.
 
 ## Modos
 
@@ -43,14 +43,14 @@ En Windows la consulta de capacidades pasa por ConPTY, que no siempre entrega la
 ## Forzar un modo
 
 ```sh
-HERDR_ARTIFACTS_IMAGE_PROTOCOL=kitty herdr-artifacts tui
+PROYECTOR_IMAGE_PROTOCOL=kitty proyector tui
 ```
 
 Para un pane abierto desde Herdr:
 
 ```sh
-herdr plugin pane open --plugin local.herdr-artifacts --entrypoint dashboard \
-  --env HERDR_ARTIFACTS_IMAGE_PROTOCOL=halfblocks
+herdr plugin pane open --plugin local.proyector --entrypoint dashboard \
+  --env PROYECTOR_IMAGE_PROTOCOL=halfblocks
 ```
 
 Forzar un protocolo que el terminal no soporta produce basura en pantalla o nada. Para volver al modo seguro usa `halfblocks`.
@@ -85,12 +85,12 @@ Se emiten colores ANSI con nombre para la interfaz y RGB de 24 bits para las im�
 | Linux | `wl-copy`, `xclip` o `xsel`, el primero disponible |
 | Respaldo | Secuencia OSC 52, que pide al propio terminal fijar el portapapeles |
 
-OSC 52 es lo que funciona por SSH, porque actúa en la máquina local. Depende de que el terminal y Herdr la acepten, y admite hasta 100 000 bytes. Con `HERDR_ARTIFACTS_CLIPBOARD=osc52` se fuerza su uso.
+OSC 52 es lo que funciona por SSH, porque actúa en la máquina local. Depende de que el terminal y Herdr la acepten, y admite hasta 100 000 bytes. Con `PROYECTOR_CLIPBOARD=osc52` se fuerza su uso.
 
 ## Diagnóstico
 
 ```sh
-herdr-artifacts doctor
+proyector doctor
 ```
 
 Ejecutado dentro del pane muestra el protocolo detectado, si el terminal respondió a la consulta, el tamaño de celda y las variables relevantes (`TERM`, `TERM_PROGRAM`, `COLORTERM`).

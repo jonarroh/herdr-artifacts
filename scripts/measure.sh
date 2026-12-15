@@ -1,5 +1,5 @@
 #!/bin/sh
-# Measures RAM and CPU of a running Herdr Artifacts viewer (Linux/macOS).
+# Measures RAM and CPU of a running Proyector viewer (Linux/macOS).
 #
 # Open the viewer pane first, then run:
 #   sh scripts/measure.sh [idle_seconds] [burst]
@@ -9,10 +9,10 @@
 
 IDLE="${1:-30}"
 BURST="${2:-50}"
-EXE="${HERDR_ARTIFACTS_BIN:-$(dirname "$0")/../target/release/herdr-artifacts}"
+EXE="${PROYECTOR_BIN:-$(dirname "$0")/../target/release/proyector}"
 
 # Oldest matching process is the viewer; CLI invocations exit in milliseconds.
-PID="$(pgrep -o -x herdr-artifacts)"
+PID="$(pgrep -o -x proyector)"
 if [ -z "$PID" ]; then
     echo "No running viewer found. Open the Artifacts pane in Herdr first." >&2
     exit 1

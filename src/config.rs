@@ -12,7 +12,7 @@
 //!   events.jsonl   user -> agent events
 //!   meta/<id>.json small per-artifact metadata (what the history list needs)
 //!   data/<id>.json full artifact, loaded on demand
-//!   files/<name>   ingested image files
+//!   files/<name>   ingested image, video and audio files
 //! ```
 
 use std::{
@@ -29,6 +29,8 @@ use crate::error::Result;
 pub struct Limits {
     /// Largest image file accepted by `publish image`.
     pub max_file_bytes: u64,
+    /// Largest video or audio file accepted by `publish video` / `publish audio`.
+    pub max_media_bytes: u64,
     /// Largest JSON request / artifact document.
     pub max_payload_bytes: usize,
     /// Largest accepted image width or height in pixels.
@@ -45,6 +47,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_file_bytes: 10 * 1024 * 1024,
+            max_media_bytes: 512 * 1024 * 1024,
             max_payload_bytes: 1024 * 1024,
             max_image_dimension: 4096,
             image_cache_entries: 4,
@@ -121,8 +124,19 @@ pub fn restrict(path: &Path, mode: u32) {
     }
 }
 
+/// Read `PROYECTOR_<name>`, falling back to the variable's name from before
+/// the rename (`HERDR_ARTIFACTS_<name>`). Blank values count as unset.
+pub fn env_var(name: &str) -> Option<String> {
+    [format!("PROYECTOR_{name}"), format!("HERDR_ARTIFACTS_{name}")]
+        .into_iter()
+        .find_map(|var| env::var(var).ok().filter(|v| !v.trim().is_empty()))
+}
+
+/// The state directory before the rename; adopted once if it is all there is.
+const OLD_HOME: &str = "herdr-artifacts";
+
 fn default_home() -> PathBuf {
-    if let Some(home) = env::var_os("HERDR_ARTIFACTS_HOME").filter(|v| !v.is_empty()) {
+    if let Some(home) = env_var("HOME") {
         return PathBuf::from(home);
     }
     #[cfg(windows)]
@@ -132,5 +146,14 @@ fn default_home() -> PathBuf {
         .filter(|v| !v.is_empty())
         .map(PathBuf::from)
         .or_else(|| env::var_os("HOME").map(|h| PathBuf::from(h).join(".local").join("state")));
-    base.unwrap_or_else(env::temp_dir).join("herdr-artifacts")
+    let base = base.unwrap_or_else(env::temp_dir);
+    let home = base.join("proyector");
+    let old = base.join(OLD_HOME);
+    if !home.exists() && old.is_dir() {
+        // Keep the history. If the old directory is in use, keep using it.
+        if fs::rename(&old, &home).is_err() {
+            return old;
+        }
+    }
+    home
 }

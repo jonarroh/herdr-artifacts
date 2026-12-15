@@ -21,7 +21,7 @@ use ratatui::{
 
 use crate::{
     config::Config,
-    error::Result,
+    error::{Error, Result},
     interaction::{
         Command, Mode, Pending, UiState,
         actions::{self, Outcome},
@@ -213,9 +213,14 @@ impl App {
     pub fn on_ipc(&mut self, request: IpcRequest) {
         let before = self.repo.metas().len();
         let (response, change) = transport::handle(&mut self.repo, request.request);
+        // A terminal pane cannot raise itself; say so instead of pretending.
+        let response = match change {
+            Change::Show(_) => Error::invalid("the running viewer is a terminal pane, not a window").into(),
+            _ => response,
+        };
         let _ = request.reply.send(response);
         match change {
-            Change::None => return,
+            Change::None | Change::Show(_) => return,
             Change::Upserted(id) => {
                 let count = self.repo.metas().len();
                 let position = self.repo.position(&id);
@@ -369,7 +374,7 @@ impl App {
         // longer). On narrow panes the least important ones are dropped
         // whole instead of cutting the line mid-word.
         let mut segments: Vec<(u8, Vec<Span>)> = vec![
-            (0, vec![Span::styled(" HERDR ARTIFACTS ", Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD))]),
+            (0, vec![Span::styled(" PROYECTOR ", Style::new().fg(Color::Black).bg(Color::Cyan).add_modifier(Modifier::BOLD))]),
             (4, vec![Span::styled("  project ", dim), Span::raw(field(meta, |m| m.project_id.as_ref()))]),
             (3, vec![Span::styled("  agent ", dim), Span::raw(field(meta, |m| m.agent_id.as_ref()))]),
             (1, vec![Span::styled(format!("  {dot} "), Style::new().fg(color)), Span::raw(label)]),
@@ -392,11 +397,11 @@ impl App {
             Line::from("Agents publish with the CLI, for example:"),
             Line::default(),
             Line::from(Span::styled(
-                "herdr-artifacts publish message --title \"Build\" --body \"Done\"",
+                "proyector publish message --title \"Build\" --body \"Done\"",
                 Style::new().fg(Color::Cyan),
             )),
             Line::from(Span::styled(
-                "herdr-artifacts publish qr --data \"exp://192.168.1.100:8081\"",
+                "proyector publish qr --data \"exp://192.168.1.100:8081\"",
                 Style::new().fg(Color::Cyan),
             )),
         ];

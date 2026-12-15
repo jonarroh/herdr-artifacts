@@ -3,7 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-use herdr_artifacts::{
+use proyector::{
     config::Config,
     protocol::{Action, ArtifactInput},
     storage::random_hex,
@@ -17,7 +17,7 @@ pub struct TempHome {
 
 impl TempHome {
     pub fn new() -> Self {
-        let dir = std::env::temp_dir().join(format!("herdr-artifacts-test-{}", random_hex(8)));
+        let dir = std::env::temp_dir().join(format!("proyector-test-{}", random_hex(8)));
         std::fs::create_dir_all(&dir).unwrap();
         Self { cfg: Config::with_home(dir).unwrap() }
     }
@@ -54,7 +54,7 @@ pub fn message(id: &str, title: &str, body: &str) -> ArtifactInput {
 }
 
 pub fn action(id: &str, label: &str, kind: &str, payload: Value, confirm: bool) -> Action {
-    Action { id: id.into(), label: label.into(), kind: kind.into(), payload, confirm }
+    Action { id: id.into(), label: label.into(), kind: kind.into(), payload, confirm, danger: false }
 }
 
 /// Write a small checkerboard PNG and return its path.

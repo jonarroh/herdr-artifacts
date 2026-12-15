@@ -3,10 +3,10 @@
 
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
-$ha = Join-Path $root 'target\release\herdr-artifacts.exe'
+$ha = Join-Path $root 'target\release\proyector.exe'
 $fx = Join-Path $root 'tests\fixtures'
 if (-not (Test-Path $ha)) { throw 'Build first: cargo build --release' }
-$env:HERDR_ARTIFACTS_AGENT = 'demo-agent'
+$env:PROYECTOR_AGENT = 'demo-agent'
 
 & $ha publish qr --id demo-qr --title 'Expo QR' --data 'exp://192.168.1.100:8081' --description 'Escanea para abrir la aplicación'
 & $ha publish image (Join-Path $root 'examples\sample.png') --id demo-image --title 'Generated image'
