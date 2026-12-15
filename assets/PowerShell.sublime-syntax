@@ -1,0 +1,92 @@
+%YAML 1.2
+---
+# A compact PowerShell grammar for proyector's code view (the bundled
+# grammar set has none). Covers comments, strings with interpolation,
+# here-strings, variables, keywords, cmdlets, parameters, operators,
+# types and numbers.
+name: PowerShell
+file_extensions: [ps1, psm1, psd1]
+scope: source.powershell
+contexts:
+  main:
+    - match: '<#'
+      scope: punctuation.definition.comment.begin.powershell
+      push: block_comment
+    - match: '#.*$'
+      scope: comment.line.number-sign.powershell
+    - match: '@"\s*$'
+      scope: punctuation.definition.string.begin.powershell
+      push: here_double
+    - match: "@'\\s*$"
+      scope: punctuation.definition.string.begin.powershell
+      push: here_single
+    - match: '"'
+      scope: punctuation.definition.string.begin.powershell
+      push: double_string
+    - match: "'"
+      scope: punctuation.definition.string.begin.powershell
+      push: single_string
+    - match: '\$(?:\{[^}]*\}|(?:global:|script:|local:|private:|env:|using:)?[A-Za-z_][\w]*|[\$\?\^_])'
+      scope: variable.other.readwrite.powershell
+    - match: '\[(?:[A-Za-z_][\w.]*)(?:\[\])?\]'
+      scope: storage.type.powershell
+    - match: '(?i)\b(?:begin|break|catch|class|continue|data|define|do|dynamicparam|else|elseif|end|enum|exit|filter|finally|for|foreach|from|function|hidden|if|in|param|process|return|static|switch|throw|trap|try|until|using|var|while|workflow|parallel|sequence|inlinescript|configuration)\b(?!-)'
+      scope: keyword.control.powershell
+    - match: '(?i)-(?:eq|ne|gt|ge|lt|le|like|notlike|match|notmatch|contains|notcontains|in|notin|replace|split|join|is|isnot|as|and|or|not|xor|band|bor|bxor|bnot|shl|shr|f|ceq|cne|clike|cmatch|ieq|ine)\b'
+      scope: keyword.operator.comparison.powershell
+    - match: '\b[A-Za-z]+-[A-Za-z][A-Za-z0-9]*\b'
+      scope: support.function.powershell
+    - match: '(?<![\w$])-[A-Za-z][\w]*'
+      scope: variable.parameter.powershell
+    - match: '\b(?:0x[0-9A-Fa-f]+|\d+(?:\.\d+)?(?:[eE][+-]?\d+)?)(?:[kKmMgGtTpP][bB])?\b'
+      scope: constant.numeric.powershell
+    - match: '(?i)\$(?:true|false|null)\b'
+      scope: constant.language.powershell
+    - match: '[|;&]|(?:\+|-|\*|/|%)?=|\+\+|--|::|\.\.'
+      scope: keyword.operator.powershell
+  block_comment:
+    - meta_scope: comment.block.powershell
+    - match: '#>'
+      scope: punctuation.definition.comment.end.powershell
+      pop: true
+  interpolation:
+    - match: '`.'
+      scope: constant.character.escape.powershell
+    - match: '\$\('
+      scope: punctuation.section.embedded.begin.powershell
+      push: subexpression
+    - match: '\$(?:\{[^}]*\}|(?:env:)?[A-Za-z_][\w]*)'
+      scope: variable.other.readwrite.powershell
+  subexpression:
+    - clear_scopes: 1
+    - meta_scope: meta.embedded.powershell
+    - match: '\)'
+      scope: punctuation.section.embedded.end.powershell
+      pop: true
+    - include: main
+  double_string:
+    - meta_scope: string.quoted.double.powershell
+    - match: '""'
+      scope: constant.character.escape.powershell
+    - match: '"'
+      scope: punctuation.definition.string.end.powershell
+      pop: true
+    - include: interpolation
+  single_string:
+    - meta_scope: string.quoted.single.powershell
+    - match: "''"
+      scope: constant.character.escape.powershell
+    - match: "'"
+      scope: punctuation.definition.string.end.powershell
+      pop: true
+  here_double:
+    - meta_scope: string.quoted.double.heredoc.powershell
+    - match: '^"@'
+      scope: punctuation.definition.string.end.powershell
+      pop: true
+    - include: interpolation
+  here_single:
+    - meta_scope: string.quoted.single.heredoc.powershell
+    - match: "^'@"
+      scope: punctuation.definition.string.end.powershell
+      pop: true

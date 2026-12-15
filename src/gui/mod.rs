@@ -6,6 +6,7 @@
 
 mod chrome;
 pub mod launch;
+pub mod media;
 pub mod session;
 pub mod size;
 mod theme;
@@ -70,7 +71,7 @@ pub fn run(cfg: Config) -> Result<()> {
                 session,
                 requests,
                 dialog: None,
-                images: Default::default(),
+                cache: Default::default(),
                 title: String::new(),
                 history_open: false,
                 list: ListView::default(),
@@ -182,6 +183,10 @@ enum Intent {
     Filter(Option<String>),
     OpenPalette,
     Close,
+    /// Store the typed secret in the Credential Manager.
+    SaveSecret,
+    /// The user will not share the secret.
+    DeclineSecret,
 }
 
 /// How the history list is shown.
@@ -197,7 +202,7 @@ struct Window {
     session: Session,
     requests: Receiver<IpcRequest>,
     dialog: Option<Dialog>,
-    images: view::ImageSlot,
+    cache: view::Cache,
     title: String,
     history_open: bool,
     list: ListView,
@@ -292,7 +297,10 @@ impl eframe::App for Window {
 
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let mut intents = Vec::new();
-        if self.dialog.is_none() && self.palette.is_none() {
+        // Stop sounds and wipe half-typed secrets that are no longer on screen.
+        self.cache.retain(self.session.current().map(|c| &c.artifact));
+        // While a text field has the keyboard, letters are text, not commands.
+        if self.dialog.is_none() && self.palette.is_none() && !ui.ctx().egui_wants_keyboard_input() {
             keys(ui, &self.session, &mut intents);
         }
         let enabled = self.dialog.is_none();
@@ -318,7 +326,7 @@ impl eframe::App for Window {
             ui.add_enabled_ui(enabled, |ui| chrome::footer(ui, &self.session, &mut intents));
         });
         egui::CentralPanel::default().frame(bar(0, 0)).show(ui, |ui| {
-            ui.add_enabled_ui(enabled, |ui| artifact(ui, &self.session, &mut self.images));
+            ui.add_enabled_ui(enabled, |ui| artifact(ui, &self.session, &mut self.cache, &mut intents));
         });
         if let Some(state) = &mut self.palette {
             let ctx = ui.ctx().clone();
@@ -366,6 +374,22 @@ impl eframe::App for Window {
                 }
                 Intent::Close => {
                     ui.ctx().send_viewport_cmd(ViewportCommand::Close);
+                    None
+                }
+                Intent::SaveSecret => {
+                    if let Some(mut form) = self.cache.secret.take() {
+                        let comment = self.session.current().map(|c| c.artifact.title.clone());
+                        match crate::secrets::set(&form.name, &form.value, comment.as_deref()) {
+                            Ok(()) => self.session.answer_secret(true),
+                            Err(e) => self.session.status = Some((e.to_string(), true)),
+                        }
+                        crate::secrets::wipe(&mut form.value);
+                    }
+                    None
+                }
+                Intent::DeclineSecret => {
+                    self.cache.secret = None;
+                    self.session.answer_secret(false);
                     None
                 }
             };
@@ -419,7 +443,7 @@ fn keys(ui: &mut egui::Ui, session: &Session, intents: &mut Vec<Intent>) {
 }
 
 /// The artifact's content on its card.
-fn artifact(ui: &mut egui::Ui, session: &Session, images: &mut view::ImageSlot) {
+fn artifact(ui: &mut egui::Ui, session: &Session, cache: &mut view::Cache, intents: &mut Vec<Intent>) {
     theme::card(ui.visuals()).show(ui, |ui| {
         ui.set_min_size(ui.available_size());
         let Some(current) = session.current() else {
@@ -435,7 +459,7 @@ fn artifact(ui: &mut egui::Ui, session: &Session, images: &mut view::ImageSlot) 
         };
         // A separate id per artifact keeps scroll positions from leaking over.
         ui.push_id(&current.artifact.id, |ui| match &current.content {
-            Ok(content) => view::content(ui, content, images, session.cfg()),
+            Ok(content) => view::content(ui, &current.artifact, content, cache, session.cfg(), intents),
             Err(e) => view::error(ui, &format!("Invalid artifact: {e}")),
         });
     });

@@ -57,11 +57,26 @@ impl ImageCache {
     }
 
     pub fn render(&mut self, cfg: &Config, source: &str, area: Rect, buf: &mut Buffer) {
+        self.render_with(source, area, buf, |picker| load(cfg, picker, source, area).map_err(|e| e.to_string()));
+    }
+
+    /// Draw a picture made in memory (a diagram), cached under `key`.
+    pub fn render_image(&mut self, key: &str, area: Rect, buf: &mut Buffer, make: impl FnOnce() -> Result<DynamicImage, String>) {
+        self.render_with(key, area, buf, |picker| encode(picker, make()?, area).map_err(|e| e.to_string()));
+    }
+
+    fn render_with(
+        &mut self,
+        source: &str,
+        area: Rect,
+        buf: &mut Buffer,
+        load: impl FnOnce(&Picker) -> Result<Protocol, String>,
+    ) {
         let key: Key = (source.to_string(), area.width, area.height);
         let index = match self.entries.iter().position(|(k, _)| *k == key) {
             Some(i) => i,
             None => {
-                let loaded = load(cfg, &self.picker, source, area).map_err(|e| e.to_string());
+                let loaded = load(&self.picker);
                 self.entries.push_back((key, loaded));
                 while self.entries.len() > self.capacity {
                     self.entries.pop_front();

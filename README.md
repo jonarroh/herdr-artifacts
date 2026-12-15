@@ -107,8 +107,40 @@ proyector publish qr --data "exp://192.168.1.100:8081"
 proyector publish code ./src/main.rs
 proyector publish table ./build.csv            # .csv o .json
 proyector publish chart --point build=38.4 --point test=12.9 --unit s
+proyector publish mermaid ./flujo.mmd          # o --body "flowchart LR; A-->B"
+proyector publish excalidraw ./boceto.excalidraw
+proyector publish video ./demo.mp4             # necesita ffmpeg
+proyector publish audio ./nota.mp3
 proyector publish json ./artifact.json         # contrato JSON completo
 ```
+
+- **Código**: resaltado de sintaxis (gramáticas de `bat` más una de PowerShell) en la ventana y en la terminal; el lenguaje sale de `--language` o de la extensión del archivo. Los bloques ```` ```lenguaje ```` del Markdown también se resaltan.
+- **Mermaid**: se dibuja dentro del programa, sin navegador ni Node (flowchart, sequence, class, state, ER, gantt, pie, timeline, mindmap, gitGraph…). La sintaxis se valida al publicar, así que un error llega al agente en vez de a la pantalla. Los bloques ```` ```mermaid ```` dentro de un Markdown se dibujan como diagrama. Sigue el tema claro u oscuro.
+- **Excalidraw**: el archivo `.excalidraw` (o solo `{"elements": […]}`) se dibuja con sus formas, colores, rellenos (sólido, hachure, cross-hatch), trazos discontinuos, flechas, texto, rotación e imágenes embebidas, con trazo limpio en vez del efecto a mano. **Copy** pone en el portapapeles el formato de Excalidraw: al pegarlo en excalidraw.com se recrea el dibujo.
+- **Imágenes y diagramas** se abren ajustados a la ventana y admiten zoom con la rueda (o `+`, `−`, `1:1`, `Fit`) y arrastre; doble clic vuelve a ajustar.
+- **Vídeo y audio**: reproductor con play/pausa (`Espacio`), barra de posición, `←` `→` para saltar 5 s y volumen; el audio muestra su forma de onda (clic para saltar). El audio MP3, WAV, FLAC, Ogg y M4A se decodifica dentro del programa; el vídeo y el resto de formatos usan `ffmpeg`/`ffprobe` del `PATH` (`winget install Gyan.FFmpeg`) o `PROYECTOR_FFMPEG`. Límite por archivo: `max_media_bytes` (512 MB).
+
+### Secretos (Administrador de credenciales de Windows)
+
+Un agente puede pedirte un secreto (un token, una contraseña) sin que pase por el chat:
+
+```sh
+proyector secret request github-token --prompt "Token de GitHub con permiso repo" --show
+proyector wait secret-github-token          # secret_saved o secret_declined
+proyector secret run --env GH_TOKEN=github-token -- gh repo list
+```
+
+La ventana muestra un campo oculto; lo que escribes va directo al **Administrador de credenciales** de Windows como credencial genérica `proyector/<nombre>` (cifrada con tu usuario de Windows, visible en *Panel de control → Administrador de credenciales*). El artifact y el evento solo dicen que se guardó, nunca el valor. `secret run` lo pasa como variable de entorno al comando sin imprimirlo.
+
+| Comando | Qué hace |
+| --- | --- |
+| `secret request <nombre> [--prompt …] [--show]` | Pide el secreto en la ventana (id `secret-<nombre>`) |
+| `secret run --env VAR=nombre … -- <comando>` | Ejecuta un comando con secretos en su entorno |
+| `secret set <nombre>` | Guarda un secreto leído de stdin |
+| `secret get <nombre>` | Imprime el valor (mejor `run`: lo impreso acaba en logs) |
+| `secret list [--json]` / `secret delete <nombre>` | Lista (solo nombres) / borra |
+
+Además, si el texto de un artifact contiene el valor de algún secreto guardado (de 6 caracteres o más), se sustituye por `••••••` antes de guardarlo o mostrarlo.
 
 ```json
 {"delivered":"viewer","id":"art-3f9a12bc","ok":true,"revision":1}
@@ -196,6 +228,8 @@ Los colores salen de una escala de 12 tonos (al estilo de Radix Colors, calculad
 | `Ctrl+K` / `Ctrl+P` | Paleta de comandos |
 | `d` / `Supr` | Borrar, con confirmación |
 | `q` / `Esc` | Cerrar la ventana |
+| `Espacio` / `←` `→` | Vídeo y audio: reproducir o pausar / saltar 5 s |
+| Rueda / arrastrar / doble clic | Imágenes y diagramas: zoom / mover / ajustar |
 
 ## Teclado del visor de terminal
 
@@ -213,7 +247,7 @@ Los colores salen de una escala de 12 tonos (al estilo de Radix Colors, calculad
 | `?` | Ayuda |
 | `q` / `Ctrl+C` | Cerrar |
 
-El botón **Copy** aparece en los artifacts con contenido textual: `message`, `markdown` y `code` copian su texto original (sin numeración ni estilos), `qr` copia el dato codificado y `table` copia las filas separadas por tabuladores. Las imágenes y gráficas no lo muestran.
+El botón **Copy** aparece en los artifacts con contenido textual: `message`, `markdown` y `code` copian su texto original (sin numeración ni estilos), `qr` copia el dato codificado y `table` copia las filas separadas por tabuladores; `mermaid` copia su código y `excalidraw` el formato del portapapeles de Excalidraw. Las imágenes, gráficas, vídeos, audios y secretos no lo muestran.
 
 ## Configuración
 
@@ -235,12 +269,14 @@ Variables de entorno (las antiguas `HERDR_ARTIFACTS_*` se siguen leyendo si no e
 | `PROYECTOR_AGENT` | Agente por defecto al publicar |
 | `PROYECTOR_IMAGE_PROTOCOL` | Fuerza `halfblocks`, `kitty`, `sixel` o `iterm2` (por defecto, detección automática) |
 | `PROYECTOR_CLIPBOARD` | Fuerza `native` u `osc52` para copiar |
+| `PROYECTOR_FFMPEG` | Ruta a `ffmpeg.exe` si no está en el `PATH` (`ffprobe` se busca a su lado) |
 
 Límites, opcionales, en `<home>/config.json` (se muestran los valores por defecto):
 
 ```json
 {
   "max_file_bytes": 10485760,
+  "max_media_bytes": 536870912,
   "max_payload_bytes": 1048576,
   "max_image_dimension": 4096,
   "image_cache_entries": 4,
@@ -272,6 +308,9 @@ Publica un artifact de cada tipo usando los fixtures de `tests/fixtures/` y espe
 - **Ventana en sesiones remotas**: por SSH o sin entorno gráfico la ventana no puede abrirse (o se abre en la máquina remota); usa el visor de terminal. Si falla, el motivo queda en `<home>/window.log`.
 - **Foco**: Windows puede impedir que una ventana lanzada en segundo plano tome el foco del teclado; queda encima, pero a veces hay que hacer clic en ella.
 - **Markdown en la ventana**: sin imágenes embebidas y con las tablas alineadas de forma simple; los enlaces no son clicables a propósito.
+- **Excalidraw** se dibuja con trazo limpio, no con el efecto "a mano" de rough.js; las fuentes de Excalidraw se sustituyen por Segoe Print, Segoe UI y Cascadia Code.
+- **Vídeo**: la imagen se decodifica a 1280 px como máximo y se sincroniza con el sonido por reloj; saltar reinicia ffmpeg en la nueva posición.
+- **Secretos**: solo en Windows; en Linux y macOS los comandos `secret` devuelven un error.
 
 Del visor de terminal:
 
@@ -279,7 +318,7 @@ Del visor de terminal:
 - **Protocolos de imagen real no verificados visualmente**: el desarrollo se hizo en Windows Terminal, que cae al fallback. Kitty, Sixel e iTerm2 están cubiertos por una prueba de codificación, no por una comprobación en pantalla.
 - **Linux y macOS**: el código es portable y las rutas específicas (socket Unix, `pbcopy`, `xdg-open`) están implementadas, pero solo se ha ejecutado en Windows.
 - **Botón Copy solo por teclado**: no se captura el ratón, para no interferir con la selección de texto de Herdr.
-- **Sin resaltado de sintaxis** en `code` (fuera del alcance del MVP).
+- **Vídeo, audio y secretos** solo en la ventana nativa; el visor de terminal dibuja los diagramas Mermaid y Excalidraw como imagen.
 - **Un visor principal por directorio de estado**: un segundo panel funciona en modo secundario (lee del disco cada segundo, sin recibir IPC).
 
 ## Licencia

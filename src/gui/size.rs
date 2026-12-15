@@ -44,7 +44,14 @@ fn content_size(content: &Content, image: Option<(u32, u32)>) -> [f32; 2] {
             let fit = fit.min((MAX[1] - CHROME_HEIGHT) / h);
             // Shrink to fit; enlarge small images to a comfortable width.
             let scale = fit.min((440.0 / w).clamp(1.0, 4.0));
-            [w * scale, h * scale]
+            // Plus the zoom toolbar.
+            [w * scale, h * scale + 30.0]
+        }
+        Content::Mermaid { .. } | Content::Excalidraw { .. } => [820.0, 600.0],
+        Content::Video { .. } => [800.0, 520.0],
+        Content::Audio { .. } => [620.0, 240.0],
+        Content::Secret { prompt, .. } => {
+            [580.0, 320.0 + prompt.as_deref().map_or(0.0, |p| wrapped_lines(p, 60) as f32 * 22.0)]
         }
         Content::Markdown { text } => [640.0, wrapped_lines(text, 76) as f32 * 27.0 + 20.0],
         Content::Code { text, language } => {

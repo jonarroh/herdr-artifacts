@@ -28,13 +28,20 @@ ratatui-image = { version = "11.1", default-features = false, features = ["cross
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+syntect = { version = "5.3", default-features = false, features = ["parsing", "regex-fancy", "dump-load", "yaml-load"] }
+two-face = { version = "0.5", default-features = false, features = ["syntect-fancy"] }
+mermaid-rs-renderer = { version = "0.3.1", default-features = false }
+resvg = { version = "0.51", default-features = false, features = ["text", "system-fonts", "memmap-fonts", "raster-images"] }
+rodio = { version = "0.23", default-features = false, features = ["playback", "flac", "mp3", "mp4", "vorbis", "wav"] }
 
 [profile.release]
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+# Unwind, not abort: third-party layout code (Mermaid) must not take the
+# window down with it; its panics are caught and shown as an error.
+panic = "unwind"
 strip = true
 
 [target."cfg(windows)".dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_Security_Credentials"] }

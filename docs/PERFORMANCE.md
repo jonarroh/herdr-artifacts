@@ -46,7 +46,7 @@ El script localiza el proceso del visor, lo muestrea en reposo, publica y borra 
 | Sin procesos auxiliares | Herdr ejecuta el binario directamente; el portapapeles en Windows usa la API nativa |
 | Historial acotado | `history_limit` (500) elimina los más antiguos; el log de eventos se recorta a 2 MB |
 | Límites de entrada | Tamaño de archivo, de contenido, dimensiones de imagen y memoria del decodificador |
-| Binario pequeño | `opt-level = "s"`, LTO, un solo `codegen-unit`, `panic = "abort"`, `strip` |
+| Binario pequeño | `opt-level = "s"`, LTO, un solo `codegen-unit`, `strip` (`panic = "unwind"` para que un fallo del renderizador de Mermaid no cierre la ventana) |
 
 ## Costes conocidos
 

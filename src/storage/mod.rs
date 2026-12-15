@@ -2,4 +2,4 @@
 
 pub mod repository;
 
-pub use repository::{Repository, discard_file, ingest_file, random_hex, read_events};
+pub use repository::{Repository, discard_file, ingest, ingest_file, random_hex, read_events};

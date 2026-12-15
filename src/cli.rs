@@ -21,9 +21,10 @@ use crate::{
     config::{self, Config},
     error::{Error, Result},
     gui::{self, launch},
+    secrets,
     protocol::{
         Action, ArtifactInput, ArtifactPatch, Request, Response, Risk,
-        artifact::{ARTIFACT_TYPES, is_store_file_name},
+        artifact::{ARTIFACT_TYPES, FILE_TYPES, is_store_file_name},
     },
     storage::{self, Repository},
     terminal::{self, protocol_name},
@@ -43,8 +44,12 @@ pub enum Cmd {
     Window,
     /// Run the viewer inside the terminal
     Tui,
-    /// Publish an artifact: image, qr, message, markdown, table, chart, code, or json
+    /// Publish an artifact: image, qr, message, markdown, table, chart, code,
+    /// mermaid, excalidraw, video, audio, or json
     Publish(PublishArgs),
+    /// Secrets in the Windows Credential Manager: ask the user, use, list, delete
+    #[command(subcommand)]
+    Secret(SecretCmd),
     /// Change an existing artifact
     Update(UpdateArgs),
     /// Delete an artifact
@@ -82,6 +87,52 @@ pub enum Cmd {
     },
 }
 
+#[derive(Subcommand)]
+pub enum SecretCmd {
+    /// Ask the user for a secret in the window; it is stored as proyector/<NAME>.
+    /// Wait for the answer with `proyector wait <id>` (prints the id)
+    Request {
+        name: String,
+        /// What the secret is for, shown above the field
+        #[arg(long)]
+        prompt: Option<String>,
+        #[arg(long)]
+        title: Option<String>,
+        /// Defaults to secret-<NAME>
+        #[arg(long)]
+        id: Option<String>,
+        #[arg(long)]
+        agent: Option<String>,
+        /// Open the native window, or bring it to the front
+        #[arg(long)]
+        show: bool,
+    },
+    /// Run a command with secrets in its environment, without printing them:
+    /// `proyector secret run --env GH_TOKEN=github-token -- gh repo list`
+    Run {
+        /// VAR=NAME (repeatable)
+        #[arg(long = "env", value_name = "VAR=NAME", required = true)]
+        env: Vec<String>,
+        #[arg(trailing_var_arg = true, required = true, value_name = "COMMAND")]
+        command: Vec<String>,
+    },
+    /// Print a secret's value (prefer `secret run`: printed values end up in logs)
+    Get { name: String },
+    /// Store a secret read from stdin (never from an argument)
+    Set {
+        name: String,
+        #[arg(long)]
+        comment: Option<String>,
+    },
+    /// List the stored secrets (names only)
+    List {
+        #[arg(long)]
+        json: bool,
+    },
+    /// Delete a secret
+    Delete { name: String },
+}
+
 #[derive(Args, Default)]
 pub struct Common {
     /// Artifact id; publishing with an existing id replaces that artifact
@@ -114,7 +165,8 @@ pub struct Common {
 
 #[derive(Args)]
 pub struct PublishArgs {
-    /// image | qr | message | markdown | table | chart | code | json
+    /// image | qr | message | markdown | table | chart | code | mermaid |
+    /// excalidraw | video | audio | json
     pub kind: String,
     /// Source file (use - for stdin where text is expected)
     pub source: Option<PathBuf>,
@@ -203,7 +255,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Cmd::Publish(args) => {
             let show = args.show;
             let input = build_input(&cfg, args)?;
-            let ingested = ingested_image(&input);
+            let ingested = ingested_file(&input);
             let result = deliver(&cfg, Request::Publish { artifact: input });
             if result.is_err() {
                 // Do not leave an orphan copy behind when the publish failed.
@@ -217,6 +269,7 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
                 eprintln!("warning: published, but the window did not open: {e}");
             }
         }
+        Cmd::Secret(cmd) => return secret(&cfg, cmd),
         Cmd::Update(args) => {
             let (id, patch) = build_patch(&cfg, args)?;
             submit(&cfg, Request::Update { id, patch }).map(drop)?;
@@ -274,8 +327,8 @@ fn deliver(cfg: &Config, request: Request) -> Result<Delivery> {
     }
 }
 
-fn ingested_image(input: &ArtifactInput) -> Option<String> {
-    (input.kind == "image").then(|| input.content.get("source")?.as_str().map(str::to_string)).flatten()
+fn ingested_file(input: &ArtifactInput) -> Option<String> {
+    FILE_TYPES.contains(&input.kind.as_str()).then(|| input.content.get("source")?.as_str().map(str::to_string)).flatten()
 }
 
 /// Turn `publish` arguments into an artifact, reading and ingesting files.
@@ -285,11 +338,11 @@ pub fn build_input(cfg: &Config, args: PublishArgs) -> Result<ArtifactInput> {
     let mut input = if args.kind == "json" {
         let raw = read_text(source.ok_or_else(|| Error::invalid("publish json needs a file (or - for stdin)"))?, limit)?;
         let mut input: ArtifactInput = serde_json::from_str(&raw)?;
-        // A contract may reference an image by path; bring it into the store.
-        if input.kind == "image" {
+        // A contract may reference a file by path; bring it into the store.
+        if FILE_TYPES.contains(&input.kind.as_str()) {
             let path = input.content.get("source").and_then(Value::as_str).unwrap_or_default().to_string();
             if !(is_store_file_name(&path) && cfg.files_dir().join(&path).is_file()) {
-                input.content = json!({"source": storage::ingest_file(cfg, Path::new(&path))?});
+                input.content = json!({"source": storage::ingest(cfg, Path::new(&path), &input.kind)?});
             }
         }
         input
@@ -305,6 +358,15 @@ pub fn build_input(cfg: &Config, args: PublishArgs) -> Result<ArtifactInput> {
             "image" => {
                 let path = source.ok_or_else(|| Error::invalid("publish image needs a file"))?;
                 json!({"source": storage::ingest_file(cfg, path)?})
+            }
+            "video" | "audio" => {
+                let path = source.ok_or_else(|| Error::Invalid(format!("publish {} needs a file", args.kind)))?;
+                json!({"source": storage::ingest(cfg, path, &args.kind)?})
+            }
+            "mermaid" => json!({"text": text("publish mermaid")?}),
+            "excalidraw" => {
+                let path = source.ok_or_else(|| Error::invalid("publish excalidraw needs a .excalidraw file (or - for stdin)"))?;
+                json!({"scene": serde_json::from_str::<Value>(&read_text(path, limit)?)?})
             }
             "qr" => json!({"data": args.data.clone().ok_or_else(|| Error::invalid("publish qr needs --data"))?}),
             "message" => {
@@ -375,7 +437,7 @@ pub fn build_patch(cfg: &Config, args: UpdateArgs) -> Result<(String, ArtifactPa
         Some(raw) => serde_json::from_str::<Map<String, Value>>(raw)?,
         None => Map::new(),
     };
-    // The text field is `body` for messages and `text` for markdown/code.
+    // The text field is `body` for messages and `text` for markdown/code/mermaid.
     let kind = if args.body.is_some() || args.source.is_some() {
         Repository::open(cfg.clone())?.load(&args.id)?.kind
     } else {
@@ -386,8 +448,11 @@ pub fn build_patch(cfg: &Config, args: UpdateArgs) -> Result<(String, ArtifactPa
         content.insert(text_key.into(), json!(body));
     }
     if let Some(path) = &args.source {
-        if kind == "image" {
-            content.insert("source".into(), json!(storage::ingest_file(cfg, path)?));
+        if FILE_TYPES.contains(&kind.as_str()) {
+            content.insert("source".into(), json!(storage::ingest(cfg, path, &kind)?));
+        } else if kind == "excalidraw" {
+            let raw = read_text(path, cfg.limits.max_payload_bytes as u64)?;
+            content.insert("scene".into(), serde_json::from_str::<Value>(&raw)?);
         } else {
             content.insert(text_key.into(), json!(read_text(path, cfg.limits.max_payload_bytes as u64)?));
         }
@@ -497,6 +562,92 @@ fn read_text(path: &Path, limit: u64) -> Result<String> {
     Ok(text)
 }
 
+
+/// `proyector secret …`
+fn secret(cfg: &Config, cmd: SecretCmd) -> Result<ExitCode> {
+    match cmd {
+        SecretCmd::Request { name, prompt, title, id, agent, show } => {
+            if !secrets::is_supported() {
+                return Err(Error::invalid("secrets need the Windows Credential Manager"));
+            }
+            let input = ArtifactInput {
+                id: Some(id.unwrap_or_else(|| format!("secret-{name}"))),
+                kind: "secret".into(),
+                title: Some(title.unwrap_or_else(|| format!("Secret: {name}"))),
+                project_id: default_project(),
+                agent_id: agent.or_else(|| config::env_var("AGENT")),
+                content: json!({"name": name, "prompt": prompt}),
+                ..Default::default()
+            };
+            let id = deliver(cfg, Request::Publish { artifact: input })?.id;
+            if show && let Err(e) = launch::open(cfg, id) {
+                eprintln!("warning: published, but the window did not open: {e}");
+            }
+        }
+        SecretCmd::Run { env, command } => {
+            let mut values = Vec::new();
+            for spec in &env {
+                let (var, name) = spec
+                    .split_once('=')
+                    .filter(|(v, n)| !v.is_empty() && !n.is_empty())
+                    .ok_or_else(|| Error::Invalid(format!("--env '{spec}' must be VAR=NAME")))?;
+                let value = secrets::get(name)?.ok_or_else(|| Error::NotFound(format!("secret '{name}'")))?;
+                values.push((var.to_string(), value));
+            }
+            let (program, args) = command.split_first().ok_or_else(|| Error::invalid("secret run needs a command"))?;
+            let mut child = std::process::Command::new(program);
+            child.args(args).envs(values.iter().map(|(k, v)| (k, v)));
+            let status = child.status().map_err(|e| Error::Io(format!("could not run {program}: {e}")));
+            for (_, value) in &mut values {
+                secrets::wipe(value);
+            }
+            let code = status?.code().unwrap_or(1);
+            return Ok(ExitCode::from(u8::try_from(code).unwrap_or(1)));
+        }
+        SecretCmd::Get { name } => match secrets::get(&name)? {
+            Some(mut value) => {
+                println!("{value}");
+                secrets::wipe(&mut value);
+            }
+            None => return Err(Error::NotFound(format!("secret '{name}'"))),
+        },
+        SecretCmd::Set { name, comment } => {
+            if io::stdin().is_terminal() {
+                eprintln!("Type the secret and press Enter (it is read from stdin):");
+            }
+            let mut value = String::new();
+            io::stdin().take(64 * 1024).read_to_string(&mut value)?;
+            let trimmed = value.trim_end_matches(['\r', '\n']).to_string();
+            secrets::wipe(&mut value);
+            let mut trimmed = trimmed;
+            let result = secrets::set(&name, &trimmed, comment.as_deref());
+            secrets::wipe(&mut trimmed);
+            result?;
+            println!("{}", json!({"ok": true, "name": name, "target": format!("{}{name}", secrets::PREFIX)}));
+        }
+        SecretCmd::List { json: as_json } => {
+            let list = secrets::list()?;
+            if as_json {
+                let items: Vec<Value> = list
+                    .iter()
+                    .map(|s| json!({"name": s.name, "comment": s.comment, "updated_at": s.updated_at}))
+                    .collect();
+                println!("{}", serde_json::to_string_pretty(&items)?);
+            } else {
+                for s in list {
+                    println!("{:<32} {}  {}", s.name, s.updated_at, s.comment.unwrap_or_default());
+                }
+            }
+        }
+        SecretCmd::Delete { name } => {
+            if !secrets::delete(&name)? {
+                return Err(Error::NotFound(format!("secret '{name}'")));
+            }
+            println!("{}", json!({"ok": true, "deleted": name}));
+        }
+    }
+    Ok(ExitCode::SUCCESS)
+}
 
 fn default_project() -> Option<String> {
     config::env_var("PROJECT")

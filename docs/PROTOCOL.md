@@ -87,7 +87,39 @@ CommonMark con tablas, tachado y listas de tareas. El HTML se muestra como texto
 { "text": "fn main() {}", "language": "rust" }
 ```
 
-`language` es opcional y solo informativo.
+`language` es opcional: un nombre (`rust`, `typescript`, `powershell`…), un alias (`ts`, `c#`, `sh`…) o una extensión. Elige el resaltado de sintaxis; si falta, se intenta deducir de la primera línea (`#!/bin/bash`, `<?xml`…). Un lenguaje desconocido se muestra como texto plano.
+
+### `mermaid`
+
+```json
+{ "text": "flowchart LR\n  A[Inicio] --> B{¿OK?}\n  B -->|Sí| C[Fin]" }
+```
+
+La sintaxis se valida al publicar (un error devuelve `invalid`). Se acepta también el texto con su valla ```` ```mermaid ````.
+
+### `excalidraw`
+
+```json
+{ "scene": { "type": "excalidraw", "elements": [ … ], "appState": { "viewBackgroundColor": "#ffffff" }, "files": { } } }
+```
+
+`scene` es el contenido de un archivo `.excalidraw`; también vale poner la escena directamente como `content`, o solo un array de elementos. Debe tener al menos un elemento no borrado y como mucho 20 000.
+
+### `video` y `audio`
+
+```json
+{ "source": "media-1a2b3c4d.mp4" }
+```
+
+Como `image`: un nombre de archivo dentro de `files/`, que el CLI copia ahí (`publish video|audio <archivo>`, o `publish json` con una ruta en `source`). Extensiones de vídeo: mp4, m4v, mov, mkv, webm, avi, wmv, flv, mpg, mpeg, ts, ogv, 3gp. De audio: mp3, wav, flac, ogg, oga, opus, m4a, aac, wma, aiff, aif, mka. Tamaño máximo: `max_media_bytes`.
+
+### `secret`
+
+```json
+{ "name": "github-token", "prompt": "Token de GitHub con permiso repo" }
+```
+
+Pide al usuario un secreto, que se guarda en el Administrador de credenciales de Windows como `proyector/<name>`. El artifact nunca contiene el valor. `prompt` es opcional (hasta 1000 caracteres).
 
 ### `table`
 
@@ -204,6 +236,8 @@ El visor añade una línea JSON a `<home>/events.jsonl` por cada interacción re
 | --- | --- |
 | `action_invoked` | El usuario ejecutó una acción `respond` u `open_url` |
 | `artifact_dismissed` | El usuario borró el artifact, con `d` o con una acción `dismiss` |
+| `secret_saved` | El usuario guardó el secreto pedido; `action_id` es `saved` y `payload` trae `name` y `target`, nunca el valor |
+| `secret_declined` | El usuario no quiso compartir el secreto; `action_id` es `declined` |
 
 `action_id`, `action_type` y `payload` faltan cuando el usuario borra con `d`.
 

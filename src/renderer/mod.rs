@@ -29,6 +29,11 @@ pub fn type_icon(kind: &str) -> &'static str {
         "table" => "▤",
         "chart" => "▟",
         "code" => "#",
+        "mermaid" => "◇",
+        "excalidraw" => "✎",
+        "video" => "▶",
+        "audio" => "♪",
+        "secret" => "⚿",
         _ => "?",
     }
 }
@@ -49,7 +54,55 @@ pub fn render(content: &Content, area: Rect, buf: &mut Buffer, scroll: u16, imag
         Content::Chart { style, points, unit } => {
             text(chart::lines(*style, points, unit.as_deref(), area.width, area.height), area, buf, 0, false)
         }
+        Content::Mermaid { text: source } => {
+            let key = format!("mermaid:{}", hash(source));
+            images.render_image(&key, area, buf, || {
+                let svg = crate::diagram::mermaid::to_svg(source, false)?;
+                raster(&svg, Some(crate::diagram::mermaid::background(false)))
+            });
+        }
+        Content::Excalidraw { scene } => {
+            let key = format!("excalidraw:{}", hash(&scene.to_string()));
+            images.render_image(&key, area, buf, || {
+                let scene = crate::diagram::excalidraw::parse(scene)?;
+                raster(&crate::diagram::excalidraw::to_svg(&scene)?, None)
+            });
+        }
+        Content::Video { source } | Content::Audio { source } => text(
+            vec![
+                Line::from(format!("Media file: {source}")),
+                Line::from(""),
+                Line::from("Playback needs the native window: run `proyector open` (or publish with --show)."),
+            ],
+            area,
+            buf,
+            0,
+            true,
+        ),
+        Content::Secret { name, prompt } => {
+            let mut lines = vec![Line::from(format!("The agent asks for the secret '{name}'."))];
+            if let Some(prompt) = prompt {
+                lines.push(Line::from(""));
+                lines.extend(prompt.lines().map(|l| Line::from(l.to_string())));
+            }
+            lines.push(Line::from(""));
+            lines.push(Line::from("Type it in the native window (`proyector open`): it goes to the Windows Credential Manager."));
+            text(lines, area, buf, 0, true)
+        }
     }
+}
+
+fn hash(text: &str) -> u64 {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let mut h = DefaultHasher::new();
+    text.hash(&mut h);
+    h.finish()
+}
+
+/// A diagram's SVG as an image for the terminal's image protocol.
+fn raster(svg: &str, background: Option<[u8; 4]>) -> Result<::image::DynamicImage, String> {
+    let image = crate::diagram::rasterize(svg, 2.0, 2048, background.or(Some([255, 255, 255, 255])))?;
+    Ok(::image::DynamicImage::ImageRgba8(image))
 }
 
 fn text(lines: Vec<Line<'static>>, area: Rect, buf: &mut Buffer, scroll: u16, wrap: bool) {

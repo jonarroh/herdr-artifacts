@@ -12,7 +12,7 @@
 //!   events.jsonl   user -> agent events
 //!   meta/<id>.json small per-artifact metadata (what the history list needs)
 //!   data/<id>.json full artifact, loaded on demand
-//!   files/<name>   ingested image files
+//!   files/<name>   ingested image, video and audio files
 //! ```
 
 use std::{
@@ -29,6 +29,8 @@ use crate::error::Result;
 pub struct Limits {
     /// Largest image file accepted by `publish image`.
     pub max_file_bytes: u64,
+    /// Largest video or audio file accepted by `publish video` / `publish audio`.
+    pub max_media_bytes: u64,
     /// Largest JSON request / artifact document.
     pub max_payload_bytes: usize,
     /// Largest accepted image width or height in pixels.
@@ -45,6 +47,7 @@ impl Default for Limits {
     fn default() -> Self {
         Self {
             max_file_bytes: 10 * 1024 * 1024,
+            max_media_bytes: 512 * 1024 * 1024,
             max_payload_bytes: 1024 * 1024,
             max_image_dimension: 4096,
             image_cache_entries: 4,

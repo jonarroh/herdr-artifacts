@@ -202,3 +202,49 @@ fn wait_returns_the_users_response() {
     let out = run(h, &["events", "--artifact", "other"]);
     assert!(out.stdout.is_empty());
 }
+
+#[test]
+fn diagrams_and_media_publish_and_are_validated() {
+    let home = TempHome::new();
+    let h = home.path();
+    ok(h, &["publish", "mermaid", "--body", "flowchart LR\n  A --> B", "--id", "flow"]);
+    assert_eq!(show(h, "flow")["content"]["text"], "flowchart LR\n  A --> B");
+    fails(h, &["publish", "mermaid", "--body", "this is not mermaid"], "invalid");
+
+    let scene = h.join("sketch.excalidraw");
+    std::fs::write(&scene, r#"{"type":"excalidraw","elements":[{"type":"ellipse","x":0,"y":0,"width":40,"height":30}]}"#).unwrap();
+    ok(h, &["publish", "excalidraw", scene.to_str().unwrap(), "--id", "sketch"]);
+    assert_eq!(show(h, "sketch")["content"]["scene"]["elements"][0]["type"], "ellipse");
+
+    // Media files are copied into the store and deleted with their artifact.
+    let clip = h.join("clip.mp3");
+    std::fs::write(&clip, b"ID3 not really audio").unwrap();
+    ok(h, &["publish", "audio", clip.to_str().unwrap(), "--id", "song"]);
+    let source = show(h, "song")["content"]["source"].as_str().unwrap().to_string();
+    assert!(source.starts_with("media-") && source.ends_with(".mp3"));
+    let stored = h.join("files").join(&source);
+    assert!(stored.is_file());
+    ok(h, &["remove", "song"]);
+    assert!(!stored.exists());
+
+    // A "video" that is really a script is refused, and leaves nothing behind.
+    let script = h.join("evil.bat");
+    std::fs::write(&script, b"echo pwned").unwrap();
+    fails(h, &["publish", "video", script.to_str().unwrap()], "invalid");
+    assert_eq!(std::fs::read_dir(h.join("files")).unwrap().count(), 0);
+}
+
+#[test]
+fn secret_requests_never_carry_a_value() {
+    let home = TempHome::new();
+    let h = home.path();
+    if !proyector::secrets::is_supported() {
+        return;
+    }
+    let r = ok(h, &["secret", "request", "api-key", "--prompt", "Clave de la API"]);
+    assert_eq!(r["id"], "secret-api-key");
+    let artifact = show(h, "secret-api-key");
+    assert_eq!(artifact["type"], "secret");
+    assert_eq!(artifact["content"], json!({"name": "api-key", "prompt": "Clave de la API"}));
+    fails(h, &["secret", "request", "../bad"], "invalid");
+}

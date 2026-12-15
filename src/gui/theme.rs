@@ -147,6 +147,11 @@ pub fn kind_color(kind: &str) -> Color32 {
         "code" => rgb(0xd98a3d),
         "table" => rgb(0x45a869),
         "chart" => ACCENT,
+        "mermaid" => rgb(0x3f9fd1),
+        "excalidraw" => rgb(0x7f6df2),
+        "video" => rgb(0xe0644a),
+        "audio" => rgb(0x2bb3a0),
+        "secret" => rgb(0xc9a227),
         _ => rgb(0x8a90a0),
     }
 }
@@ -269,7 +274,9 @@ mod tests {
     #[test]
     fn chip_text_is_readable_on_its_tint_in_both_themes() {
         let levels = [Level::Info, Level::Success, Level::Warning, Level::Error];
-        for base in levels.map(level_color).into_iter().chain([ACCENT, kind_color("code")]) {
+        for base in levels.map(level_color).into_iter().chain([ACCENT])
+            .chain(["code", "mermaid", "excalidraw", "video", "audio", "secret"].map(kind_color))
+        {
             for dark in [true, false] {
                 let ratio = contrast(step(base, dark, Step::Text), step(base, dark, Step::Component));
                 assert!(ratio >= 4.5, "{base:?} dark={dark}: {ratio}");

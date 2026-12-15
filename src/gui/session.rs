@@ -244,6 +244,38 @@ impl Session {
     }
 }
 
+impl Session {
+    /// The user answered the secret request on screen: it was saved in the
+    /// Credential Manager, or declined. The agent gets an event either way;
+    /// it never contains the value.
+    pub fn answer_secret(&mut self, saved: bool) {
+        let Some(current) = &self.current else { return };
+        let artifact = current.artifact.clone();
+        let name = artifact.content.get("name").and_then(|n| n.as_str()).unwrap_or_default().to_string();
+        let id = if saved { "saved" } else { "declined" };
+        let action = crate::protocol::Action {
+            id: id.to_string(),
+            label: if saved { "Saved" } else { "Declined" }.to_string(),
+            kind: "secret".to_string(),
+            payload: serde_json::json!({"name": name, "target": format!("{}{name}", crate::secrets::PREFIX)}),
+            confirm: false,
+            danger: false,
+        };
+        let kind = if saved { "secret_saved" } else { "secret_declined" };
+        let result = self
+            .repo
+            .append_event(&actions::build_event(&artifact, kind, Some(&action)))
+            .and_then(|()| self.repo.set_response(&artifact.id, id));
+        self.status = Some(match result {
+            Ok(_) if saved => (format!("Saved as {}{name}", crate::secrets::PREFIX), false),
+            Ok(_) => ("The agent was told you declined".to_string(), false),
+            Err(e) => (e.to_string(), true),
+        });
+        let previous = self.selected_index().unwrap_or(0);
+        self.keep_selection(previous);
+    }
+}
+
 /// Whether an artifact is waiting for the user to choose one of its actions.
 pub fn is_waiting(actions: usize, response: Option<&str>) -> bool {
     actions > 0 && response.is_none()
