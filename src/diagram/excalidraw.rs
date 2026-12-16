@@ -135,6 +135,18 @@ pub fn parse(value: &Value) -> Result<Scene, String> {
 /// The JSON Excalidraw itself puts on the clipboard: pasting it into
 /// excalidraw.com recreates the drawing.
 pub fn clipboard(value: &Value) -> String {
+    let (elements, files) = parts(value);
+    serde_json::json!({"type": "excalidraw/clipboard", "elements": elements, "files": files}).to_string()
+}
+
+/// The scene as an `.excalidraw` file.
+pub fn document(value: &Value) -> String {
+    let (elements, files) = parts(value);
+    serde_json::json!({"type": "excalidraw", "version": 2, "source": "proyector", "elements": elements, "files": files})
+        .to_string()
+}
+
+fn parts(value: &Value) -> (Value, Value) {
     let (elements, files) = match value {
         Value::Array(_) => (value.clone(), Value::Object(Default::default())),
         _ => (
@@ -142,7 +154,7 @@ pub fn clipboard(value: &Value) -> String {
             value.get("files").cloned().unwrap_or(Value::Object(Default::default())),
         ),
     };
-    serde_json::json!({"type": "excalidraw/clipboard", "elements": elements, "files": files}).to_string()
+    (elements, files)
 }
 
 /// Number formatting for SVG attributes: short and without `-0`.

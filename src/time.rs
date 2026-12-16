@@ -103,8 +103,41 @@ pub fn age(now: u64, then: u64) -> String {
     }
 }
 
+/// `secs` moved to the user's time zone, as if it were UTC. `None` where the
+/// platform does not say what that is.
+#[cfg(windows)]
+pub fn to_local(secs: u64) -> Option<u64> {
+    use windows_sys::Win32::{Foundation::SYSTEMTIME, System::Time::SystemTimeToTzSpecificLocalTime};
+
+    let (year, month, day) = civil_from_days((secs / 86_400) as i64);
+    let rem = secs % 86_400;
+    let utc = SYSTEMTIME {
+        wYear: u16::try_from(year).ok()?,
+        wMonth: month as u16,
+        wDayOfWeek: 0,
+        wDay: day as u16,
+        wHour: (rem / 3600) as u16,
+        wMinute: (rem % 3600 / 60) as u16,
+        wSecond: (rem % 60) as u16,
+        wMilliseconds: 0,
+    };
+    let mut local = utc;
+    // SAFETY: both structures outlive the call; null means the current zone.
+    if unsafe { SystemTimeToTzSpecificLocalTime(std::ptr::null(), &utc, &mut local) } == 0 {
+        return None;
+    }
+    let days = days_from_civil(local.wYear.into(), local.wMonth.into(), local.wDay.into());
+    let clock = i64::from(local.wHour) * 3600 + i64::from(local.wMinute) * 60 + i64::from(local.wSecond);
+    u64::try_from(days * 86_400 + clock).ok()
+}
+
+#[cfg(not(windows))]
+pub fn to_local(_secs: u64) -> Option<u64> {
+    None
+}
+
 // Howard Hinnant's civil date algorithms.
-fn civil_from_days(days: i64) -> (i64, i64, i64) {
+pub fn civil_from_days(days: i64) -> (i64, i64, i64) {
     let z = days + 719_468;
     let era = z.div_euclid(146_097);
     let doe = z.rem_euclid(146_097);
@@ -158,6 +191,15 @@ mod tests {
     fn rejects_garbage() {
         for bad in ["", "2026-11-24", "2026-13-01T00:00:00Z", "2026-11-24T20:00:00", "x026-11-24T20:00:00Z"] {
             assert_eq!(parse_rfc3339(bad), None, "{bad}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn local_time_is_within_a_day_of_utc() {
+        for utc in [now_unix(), parse_rfc3339("2026-02-28T23:59:59Z").unwrap()] {
+            let local = to_local(utc).unwrap();
+            assert!(local.abs_diff(utc) <= 14 * 3600 && local.abs_diff(utc) % 900 == 0, "{utc} {local}");
         }
     }
 

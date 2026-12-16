@@ -13,6 +13,7 @@
 //!   meta/<id>.json small per-artifact metadata (what the history list needs)
 //!   data/<id>.json full artifact, loaded on demand
 //!   files/<name>   ingested image, video and audio files
+//!   extensions/<type>/extension.json  publishing types the user installed
 //! ```
 
 use std::{
@@ -88,6 +89,9 @@ impl Config {
     }
     pub fn files_dir(&self) -> PathBuf {
         self.home.join("files")
+    }
+    pub fn extensions_dir(&self) -> PathBuf {
+        self.home.join("extensions")
     }
     pub fn events_path(&self) -> PathBuf {
         self.home.join("events.jsonl")

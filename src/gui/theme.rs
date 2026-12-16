@@ -1,5 +1,5 @@
-//! Colours and widget styling for the native window, in light and dark. The
-//! window follows the system theme.
+//! Colours and widget styling for the native window, which is always dark like
+//! the player it imitates. The light scales are for the pages it shares.
 //!
 //! Every colour comes from a 12-step scale built from one base colour, in the
 //! manner of Radix Colors: steps 1–2 are backgrounds, 3–5 component fills,
@@ -11,19 +11,19 @@ use eframe::egui::{
     self, Color32, CornerRadius, FontFamily, FontId, Margin, Stroke, TextStyle, Theme, Visuals, vec2,
 };
 
+use super::shell;
 use crate::protocol::{Level, Risk};
 
 pub const RADIUS: u8 = 8;
-pub const CARD_RADIUS: u8 = 14;
-/// Space between the window edge and its content.
-pub const GUTTER: i8 = 18;
+/// The font family of what is printed on the case and on its buttons.
+pub const LABEL: &str = "label";
 
 /// The one colour the window is built from.
-const ACCENT: Color32 = rgb(0x6c7cf5);
+pub const ACCENT: Color32 = rgb(0xc8491a);
 /// Chroma of the neutral greys: a faint tint of the accent's hue.
 const NEUTRAL_CHROMA: f32 = 0.02;
 
-const fn rgb(hex: u32) -> Color32 {
+pub const fn rgb(hex: u32) -> Color32 {
     Color32::from_rgb((hex >> 16) as u8, (hex >> 8) as u8, hex as u8)
 }
 
@@ -74,32 +74,32 @@ fn neutral() -> Color32 {
 }
 
 pub fn apply(ctx: &egui::Context) {
-    for theme in [Theme::Dark, Theme::Light] {
-        ctx.style_mut_of(theme, |style| {
-            style.visuals = visuals(theme == Theme::Dark);
-            style.spacing.item_spacing = vec2(10.0, 8.0);
-            style.spacing.button_padding = vec2(14.0, 7.0);
-            style.spacing.interact_size.y = 28.0;
-            style.spacing.menu_margin = Margin::same(8);
-            for (name, size, family) in [
-                (TextStyle::Heading, 21.0, FontFamily::Proportional),
-                (TextStyle::Body, 15.0, FontFamily::Proportional),
-                (TextStyle::Button, 14.5, FontFamily::Proportional),
-                (TextStyle::Small, 12.0, FontFamily::Proportional),
-                (TextStyle::Monospace, 13.5, FontFamily::Monospace),
-            ] {
-                style.text_styles.insert(name, FontId::new(size, family));
-            }
-        });
-    }
+    ctx.set_theme(Theme::Dark);
+    ctx.style_mut_of(Theme::Dark, |style| {
+        style.visuals = visuals();
+        style.spacing.item_spacing = vec2(10.0, 8.0);
+        style.spacing.button_padding = vec2(14.0, 7.0);
+        style.spacing.interact_size.y = 28.0;
+        style.spacing.menu_margin = Margin::same(8);
+        for (name, size, family) in [
+            (TextStyle::Heading, 21.0, FontFamily::Proportional),
+            (TextStyle::Body, 15.0, FontFamily::Proportional),
+            (TextStyle::Button, 14.5, FontFamily::Name(LABEL.into())),
+            (TextStyle::Small, 12.5, FontFamily::Name(LABEL.into())),
+            (TextStyle::Monospace, 13.5, FontFamily::Monospace),
+        ] {
+            style.text_styles.insert(name, FontId::new(size, family));
+        }
+    });
 }
 
-fn visuals(dark: bool) -> Visuals {
+fn visuals() -> Visuals {
+    let dark = true;
     let n = |s| step(neutral(), dark, s);
     let accent = step(ACCENT, dark, Step::Solid);
-    let mut v = if dark { Visuals::dark() } else { Visuals::light() };
-    v.panel_fill = n(Step::App);
-    v.window_fill = n(Step::Subtle);
+    let mut v = Visuals::dark();
+    v.panel_fill = shell::BACK;
+    v.window_fill = shell::SCREEN;
     v.faint_bg_color = n(Step::Component).gamma_multiply(0.55);
     v.extreme_bg_color = n(Step::App);
     v.code_bg_color = n(Step::Component);
@@ -143,10 +143,11 @@ pub fn kind_color(kind: &str) -> Color32 {
         "message" => rgb(0x5b8def),
         "qr" => rgb(0x9b72e8),
         "image" => rgb(0xd9669d),
+        "gallery" => rgb(0xc65bb0),
         "markdown" => rgb(0x2fa4a9),
         "code" => rgb(0xd98a3d),
         "table" => rgb(0x45a869),
-        "chart" => ACCENT,
+        "chart" => rgb(0x6c7cf5),
         "mermaid" => rgb(0x3f9fd1),
         "excalidraw" => rgb(0x7f6df2),
         "video" => rgb(0xe0644a),
@@ -173,20 +174,41 @@ pub fn risk_color(risk: Risk) -> Color32 {
     })
 }
 
+pub fn css_color(color: Color32) -> String {
+    format!("#{:02x}{:02x}{:02x}", color.r(), color.g(), color.b())
+}
+
+/// The window's palette as CSS custom properties, for shared pages.
+pub fn css_variables(dark: bool) -> String {
+    let n = |s| step(neutral(), dark, s);
+    let mut colors = vec![
+        ("app", n(Step::App)),
+        ("card", n(Step::Subtle)),
+        ("component", n(Step::Component)),
+        ("border", n(Step::Border)),
+        ("text", n(Step::Text)),
+        ("strong", n(Step::Strong)),
+        ("link", step(ACCENT, dark, Step::Text)),
+        ("chart", kind_color("chart")),
+    ];
+    let levels = [
+        ("info", "info-tint", Level::Info),
+        ("success", "success-tint", Level::Success),
+        ("warning", "warning-tint", Level::Warning),
+        ("error", "error-tint", Level::Error),
+    ];
+    for (name, tint, level) in levels {
+        let base = level_color(level);
+        colors.extend([(name, step(base, dark, Step::Text)), (tint, step(base, dark, Step::Component))]);
+    }
+    colors.iter().map(|(name, color)| format!("--{name}: {};", css_color(*color))).collect::<Vec<_>>().join(" ")
+}
+
 /// A stable colour per agent, so the same agent always looks the same.
 pub fn agent_color(name: &str) -> Color32 {
     // FNV-1a: tiny, and stable across runs and platforms.
     let hash = name.bytes().fold(0x811c_9dc5_u32, |h, b| (h ^ b as u32).wrapping_mul(0x0100_0193));
     from_oklch(0.68, 0.13, (hash % 360) as f32)
-}
-
-/// The surface the artifact is drawn on.
-pub fn card(visuals: &Visuals) -> egui::Frame {
-    egui::Frame::new()
-        .fill(visuals.window_fill)
-        .stroke(visuals.widgets.noninteractive.bg_stroke)
-        .corner_radius(CornerRadius::same(CARD_RADIUS))
-        .inner_margin(Margin::same(GUTTER))
 }
 
 /// A small rounded label: text of `base`'s scale on its tint.
@@ -249,16 +271,17 @@ fn from_oklch(lightness: f32, chroma: f32, hue: f32) -> Color32 {
     }
 }
 
+/// WCAG relative luminance contrast.
+#[cfg(test)]
+pub fn contrast(a: Color32, b: Color32) -> f32 {
+    let lum = |c: Color32| 0.2126 * to_linear(c.r()) + 0.7152 * to_linear(c.g()) + 0.0722 * to_linear(c.b());
+    let (x, y) = (lum(a), lum(b));
+    (x.max(y) + 0.05) / (x.min(y) + 0.05)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// WCAG relative luminance contrast.
-    fn contrast(a: Color32, b: Color32) -> f32 {
-        let lum = |c: Color32| 0.2126 * to_linear(c.r()) + 0.7152 * to_linear(c.g()) + 0.0722 * to_linear(c.b());
-        let (x, y) = (lum(a), lum(b));
-        (x.max(y) + 0.05) / (x.min(y) + 0.05)
-    }
 
     #[test]
     fn oklch_round_trips() {
@@ -275,13 +298,18 @@ mod tests {
     fn chip_text_is_readable_on_its_tint_in_both_themes() {
         let levels = [Level::Info, Level::Success, Level::Warning, Level::Error];
         for base in levels.map(level_color).into_iter().chain([ACCENT])
-            .chain(["code", "mermaid", "excalidraw", "video", "audio", "secret"].map(kind_color))
+            .chain(["gallery", "code", "mermaid", "excalidraw", "video", "audio", "secret"].map(kind_color))
         {
             for dark in [true, false] {
                 let ratio = contrast(step(base, dark, Step::Text), step(base, dark, Step::Component));
                 assert!(ratio >= 4.5, "{base:?} dark={dark}: {ratio}");
             }
         }
+    }
+
+    #[test]
+    fn white_text_is_readable_on_the_accent() {
+        assert!(contrast(ACCENT, Color32::WHITE) >= 4.5);
     }
 
     #[test]

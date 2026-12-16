@@ -248,7 +248,14 @@ impl App {
         match self.ui.handle_key(key, count, &confirm) {
             Command::Quit => return true,
             Command::None => self.dirty = false,
-            Command::Redraw => {}
+            Command::Redraw => {
+                let shown = selected.as_ref().and_then(|a| self.loaded.iter().find(|l| l.artifact.id == a.id));
+                if let Some(max) = shown.and_then(|l| l.content.as_ref().ok()).and_then(renderer::max_scroll) {
+                    self.ui.scroll = self.ui.scroll.min(max);
+                    // Another picture of the gallery replaces the one on screen.
+                    self.needs_clear = self.caps.real_images();
+                }
+            }
             Command::SelectionChanged => self.needs_clear = self.caps.real_images(),
             Command::Copy => self.copy_selected(),
             Command::Invoke(index) => {
@@ -587,7 +594,7 @@ fn draw_help(frame: &mut Frame, area: Rect) {
         ("Shift+Tab / ↑ / k", "previous artifact"),
         ("g / G", "first / last artifact"),
         ("Enter", "expand or collapse the selected artifact"),
-        ("PgUp / PgDn", "scroll long content"),
+        ("PgUp / PgDn", "scroll long content, or flip through a gallery"),
         ("c / y", "copy the artifact's text to the clipboard"),
         ("a, then ←/→ Enter", "choose and run an action"),
         ("1-9", "run an action directly"),

@@ -9,6 +9,25 @@ use ratatui::{
 
 const MAX_COLUMN_WIDTH: usize = 40;
 
+/// Share `available` between columns that would like `natural` widths. Every
+/// column gets at least its `minimum`; what is left goes first to the columns
+/// that need little, so a short "#" column never takes half the table.
+pub fn fit_columns(natural: &[f32], minimum: &[f32], available: f32) -> Vec<f32> {
+    if natural.iter().sum::<f32>() <= available {
+        return natural.to_vec();
+    }
+    let mut widths: Vec<f32> = natural.iter().zip(minimum).map(|(n, m)| m.min(*n)).collect();
+    let mut left = (available - widths.iter().sum::<f32>()).max(0.0);
+    let mut order: Vec<usize> = (0..widths.len()).collect();
+    order.sort_by(|&a, &b| (natural[a] - widths[a]).total_cmp(&(natural[b] - widths[b])));
+    for (done, &i) in order.iter().enumerate() {
+        let extra = (natural[i] - widths[i]).min(left / (order.len() - done) as f32);
+        widths[i] += extra;
+        left -= extra;
+    }
+    widths
+}
+
 /// Width of each column: its widest cell, capped.
 pub fn column_widths(columns: &[String], rows: &[Vec<String>]) -> Vec<u16> {
     columns
@@ -48,6 +67,14 @@ mod tests {
         let columns = vec!["File".to_string(), "Size".to_string()];
         let rows = (1..=6).map(|i| vec![format!("file-{i}.rs"), format!("{i}00")]).collect();
         (columns, rows)
+    }
+
+    #[test]
+    fn narrow_columns_keep_their_width_and_wide_ones_share_the_rest() {
+        assert_eq!(fit_columns(&[50.0, 100.0], &[50.0, 40.0], 400.0), [50.0, 100.0], "everything fits");
+        assert_eq!(fit_columns(&[50.0, 900.0], &[50.0, 80.0], 400.0), [50.0, 350.0]);
+        assert_eq!(fit_columns(&[50.0, 900.0, 900.0], &[50.0, 80.0, 80.0], 450.0), [50.0, 200.0, 200.0]);
+        assert_eq!(fit_columns(&[300.0, 900.0], &[200.0, 250.0], 400.0), [200.0, 250.0], "never below the minimum");
     }
 
     #[test]

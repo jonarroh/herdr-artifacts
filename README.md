@@ -65,7 +65,7 @@ Para retirarlo: `herdr plugin unlink local.proyector`.
 proyector open
 ```
 
-Abre la ventana nativa, o trae al frente la que ya está abierta. La ventana sigue viva aunque cierres el pane que la abrió, y se cierra con `q`, `Esc` o la X de la barra de título.
+Abre la ventana nativa, o trae al frente la que ya está abierta. La ventana sigue viva aunque cierres el pane que la abrió, y se cierra con `q`, `Esc` o la tecla naranja.
 
 Un agente puede hacer que aparezca al publicar. Si ya estaba abierta, viene al frente mostrando ese artifact:
 
@@ -95,6 +95,7 @@ El CLI es la interfaz para cualquier agente; no depende de uno concreto. Cada co
 
 ```sh
 proyector publish image ./qr.png --title "Expo QR"
+proyector publish gallery ./antes.png ./despues.png --caption "Antes" --caption "Después"
 
 proyector publish message \
   --title "Build completed" \
@@ -115,10 +116,41 @@ proyector publish json ./artifact.json         # contrato JSON completo
 ```
 
 - **Código**: resaltado de sintaxis (gramáticas de `bat` más una de PowerShell) en la ventana y en la terminal; el lenguaje sale de `--language` o de la extensión del archivo. Los bloques ```` ```lenguaje ```` del Markdown también se resaltan.
-- **Mermaid**: se dibuja dentro del programa, sin navegador ni Node (flowchart, sequence, class, state, ER, gantt, pie, timeline, mindmap, gitGraph…). La sintaxis se valida al publicar, así que un error llega al agente en vez de a la pantalla. Los bloques ```` ```mermaid ```` dentro de un Markdown se dibujan como diagrama. Sigue el tema claro u oscuro.
-- **Excalidraw**: el archivo `.excalidraw` (o solo `{"elements": […]}`) se dibuja con sus formas, colores, rellenos (sólido, hachure, cross-hatch), trazos discontinuos, flechas, texto, rotación e imágenes embebidas, con trazo limpio en vez del efecto a mano. **Copy** pone en el portapapeles el formato de Excalidraw: al pegarlo en excalidraw.com se recrea el dibujo.
-- **Imágenes y diagramas** se abren ajustados a la ventana y admiten zoom con la rueda (o `+`, `−`, `1:1`, `Fit`) y arrastre; doble clic vuelve a ajustar.
+- **Mermaid**: se dibuja dentro del programa, sin navegador ni Node (flowchart, sequence, class, state, ER, gantt, pie, timeline, mindmap, gitGraph…). La sintaxis se valida al publicar, así que un error llega al agente en vez de a la pantalla. Los bloques ```` ```mermaid ```` dentro de un Markdown se dibujan como diagrama.
+- **Excalidraw**: el archivo `.excalidraw` (o solo `{"elements": […]}`) se dibuja con sus formas, colores, rellenos (sólido, hachure, cross-hatch), trazos discontinuos, flechas, texto, rotación e imágenes embebidas, con trazo limpio en vez del efecto a mano. **Copiar** pone en el portapapeles el formato de Excalidraw: al pegarlo en excalidraw.com se recrea el dibujo.
+- **Galería**: varias imágenes (hasta 100) en un solo artifact. `‹` `›`, bajo la imagen, o las teclas `←` `→` avanzan y regresan; `Inicio` y `Fin` van a los extremos. Cada `--caption` corresponde a una imagen, en orden; sin él se usa el nombre del archivo. Para cambiar las imágenes, publícala otra vez con el mismo `--id`.
+- **Imágenes y diagramas** se abren ajustados a la ventana y admiten zoom con la rueda y arrastre; doble clic vuelve a ajustar. Al pasar el ratón por encima salen los botones de zoom; el porcentaje vuelve al tamaño real.
 - **Vídeo y audio**: reproductor con play/pausa (`Espacio`), barra de posición, `←` `→` para saltar 5 s y volumen; el audio muestra su forma de onda (clic para saltar). El audio MP3, WAV, FLAC, Ogg y M4A se decodifica dentro del programa; el vídeo y el resto de formatos usan `ffmpeg`/`ffprobe` del `PATH` (`winget install Gyan.FFmpeg`) o `PROYECTOR_FFMPEG`. Límite por archivo: `max_media_bytes` (512 MB).
+
+### Extensiones: tus propios tipos
+
+Una extensión añade un tipo a `publish` sin recompilar. Es una carpeta `<home>/extensions/<tipo>/` con un `extension.json`:
+
+```json
+{
+  "command": ["python", "render.py"],
+  "description": "Resume un OpenAPI en una tabla",
+  "timeout_seconds": 30
+}
+```
+
+```python
+# render.py: lee el archivo por stdin e imprime un artifact de un tipo integrado
+import json, sys
+spec = json.load(sys.stdin)
+rows = [[m.upper(), path, op.get("summary", "")] for path, ops in spec["paths"].items() for m, op in ops.items()]
+print(json.dumps({"type": "table", "content": {"columns": ["Método", "Ruta", "Resumen"], "rows": rows}}))
+```
+
+```sh
+proyector publish openapi ./spec.json --title "API" --show
+proyector extensions          # lista las instaladas y avisa de las que tienen errores
+```
+
+- El comando se ejecuta en la carpeta de la extensión, dentro del CLI que publica y nunca en la ventana, así que no puede colgarla. Si falla o pasa de `timeout_seconds` (30 por defecto, 600 como máximo), no se publica nada y el agente recibe el motivo.
+- Por stdin llega el archivo, o el texto de `--body` o `--data`. Variables: `PROYECTOR_TYPE`, `PROYECTOR_SOURCE` (ruta absoluta del archivo, si lo hay) y `PROYECTOR_OUT`, una carpeta temporal donde dejar imágenes; las rutas relativas de la respuesta se buscan ahí.
+- La respuesta es el [contrato JSON](docs/PROTOCOL.md) de un tipo integrado, con acciones si hacen falta. `--title`, `--id`, `--action`… mandan sobre lo que diga la extensión.
+- Solo se ejecuta lo que esté instalado en esa carpeta: un artifact no puede nombrar un comando. Instala solo extensiones en las que confíes, porque corren con tus permisos. No pueden sustituir un tipo integrado.
 
 ### Secretos (Administrador de credenciales de Windows)
 
@@ -194,6 +226,20 @@ proyector publish message --id drop \
 
 `--risk` admite `low`, `medium` o `high`; `--reversible`, `true` o `false`. Los dos también existen en `update`.
 
+### Compartir con quien no tiene Proyector
+
+```sh
+proyector share informe                    # crea ./informe.html
+proyector share informe -o ~/Desktop       # en otra carpeta, o con otro nombre
+```
+
+Guarda el artifact como **un solo archivo HTML** que se abre en cualquier navegador, sin instalar nada y sin internet. Tiene forma de casete: el título va en la etiqueta, los carretes giran al reproducir o al pasar imágenes, y el contenido queda debajo. En la ventana es el botón **Compartir** (`S`): pregunta dónde guardarlo y abre la carpeta con el archivo seleccionado. Proyector no envía ni sube nada: el archivo lo mandas tú.
+
+- **Qué lleva**: título, descripción, fecha y contenido. **No lleva** el proyecto, el agente, el estado, los botones ni tu respuesta.
+- **Secretos**: los que estén guardados se vuelven a enmascarar al exportar, pero solo en el texto. Las imágenes, el vídeo y el audio se copian tal cual, con lo que se vea en ellos y sus metadatos (una foto puede llevar su ubicación). Las peticiones de secretos no se pueden compartir.
+- **Es una copia**: no se actualiza si cambia el artifact. Compartirlo otra vez reemplaza el archivo; si en esa ruta hay otro que no creó Proyector, el comando se niega.
+- **Tamaño**: los archivos van dentro y ocupan un tercio más. Avisa si pasa de 20 MB o si el formato de vídeo o audio no suele reproducirse en navegadores (`.mov`, `.mkv`…).
+
 ### Otros comandos
 
 | Comando | Qué hace |
@@ -202,32 +248,52 @@ proyector publish message --id drop \
 | `tui` | Visor dentro de la terminal |
 | `list [--json]` | Lista los artifacts guardados |
 | `show <id>` | Imprime un artifact completo en JSON |
+| `share <id> [-o RUTA]` | Guarda un artifact como página HTML para otras personas |
 | `events [--follow] [--artifact ID]` | Eventos del usuario |
+| `extensions [--json]` | Lista las extensiones instaladas |
 | `doctor` | Rutas, límites, estado del IPC y capacidades del terminal |
 | `open [--placement …]` | Abre la ventana nativa (o un pane de Herdr) |
 
 ## Ventana nativa
 
-La ventana **cambia de tamaño según el artifact** (un aviso corto abre una ventana pequeña; código, tablas, imágenes o informes, una más grande) y sigue el tema claro u oscuro del sistema. Puedes redimensionarla a mano: solo vuelve a ajustarse al pasar a otro artifact o si su contenido cambia mucho.
+La ventana parece un reproductor de casetes portátil. No usa la barra de título del sistema: arriba lleva sus propias teclas. `◀◀` `▶▶` pasan al artifact anterior o siguiente, los carretes muestran por dónde vas del historial (y giran mientras suena un vídeo o un audio), el contador da su número, y a la derecha están minimizar, maximizar y cerrar (naranja). Se mueve arrastrando esa franja, se maximiza con doble clic en ella y se redimensiona desde los bordes.
 
-Las acciones son botones al pie; la primera respuesta aparece resaltada y las destructivas van aparte, en rojo. Encima de los botones, una barra dice quién espera tu decisión, el riesgo y si se puede deshacer. **Delete**, `open_url`, `dismiss` y las acciones con `!` o `!!` abren un diálogo Sí/No del sistema. Si el agente cambia o elimina el artifact mientras el diálogo está abierto, la respuesta se ignora.
+Mantiene su tamaño al cambiar de artifact y siempre es oscura, aunque Windows use el tema claro.
 
-Con más de un artifact, el botón `☰` (o `H`) abre el historial. Lo que espera tu respuesta queda fijado arriba, en la sección **Waiting**; el resto va debajo, del más nuevo al más viejo. Cada entrada lleva una franja del color de su tipo y, debajo del título, el agente (con un color propio), el estado y la antigüedad. `M` lo compacta a una línea por entrada, y con clic derecho se muestra o borra una entrada. Si publican varios agentes, unos chips arriba filtran por agente.
+A la izquierda está la lista de **proyecciones**, de la más nueva a la más vieja. Lo que espera tu respuesta queda fijado arriba, con una luz ámbar. Al pasar el ratón por una entrada, la luz se convierte en una papelera para eliminarla. `H` oculta la lista y `M` la compacta. Si publican varios agentes, unos chips arriba filtran por agente.
 
-`Ctrl+K` abre la **paleta de comandos**: escribe para buscar una diapositiva por título, tipo o agente, o para ejecutar una acción, copiar, borrar, filtrar o cambiar la vista. `↑` `↓` para moverte, `Enter` para ejecutar.
+**Nueva proyección** (`N`) muestra archivos tuyos: imagen, vídeo, audio, Markdown, CSV, Mermaid, Excalidraw o código. Varias imágenes a la vez forman una galería.
 
-Los colores salen de una escala de 12 tonos (al estilo de Radix Colors, calculada en OKLCH) generada a partir de un único color de acento, `ACCENT` en `src/gui/theme.rs`. Así los colores de tipo, nivel y riesgo se leen igual en tema claro y oscuro, y los tests comprueban que el texto sobre cada tinte cumple el contraste WCAG AA.
+Debajo de lo proyectado están:
+
+- **Copiar**: el texto, si lo tiene.
+- **Descargar**: guarda el contenido en su propio formato. Las tablas y gráficas salen en CSV, un QR en PNG y, en una galería, la imagen que estás viendo.
+- **Abrir**: lo muestra solo, a pantalla completa; `Esc` regresa.
+- **Compartir**: lo guarda como [página web](#compartir-con-quien-no-tiene-proyector).
+
+Cuando un artifact trae acciones aparece al pie la barra de aprobación: dice quién espera tu decisión, el riesgo y si se puede deshacer. La respuesta principal es la tecla naranja; las destructivas van aparte, con letra roja sobre fondo oscuro. **Eliminar**, `open_url`, `dismiss` y las acciones con `!` o `!!` abren un diálogo Sí/No del sistema. Si el agente cambia o elimina el artifact mientras el diálogo está abierto, la respuesta se ignora.
+
+Cuando la ventana aparece sola, ignora el teclado hasta que dejes de escribir un momento o hagas clic en ella: lo que estabas tecleando en la terminal no puede aprobar nada por accidente.
+
+`Ctrl+K` (o la lupa) abre la **paleta de comandos**: escribe para buscar una diapositiva por título, tipo o agente, o para ejecutar una acción, copiar, borrar, filtrar o cambiar la vista. `↑` `↓` para moverte, `Enter` para ejecutar.
+
+Los colores de la carcasa están en `src/gui/shell.rs`. Los de tipo, nivel y riesgo salen de una escala de 12 tonos (al estilo de Radix Colors, calculada en OKLCH) generada a partir de un único color de acento, `ACCENT` en `src/gui/theme.rs`. Así se leen igual en la ventana y en las páginas compartidas, que sí siguen el tema claro u oscuro de quien las abre. Los tests comprueban que el texto sobre cada tinte cumple el contraste WCAG AA.
 
 | Tecla | Acción |
 | --- | --- |
 | `↓` `j` / `↑` `k` | Artifact siguiente / anterior |
 | `1`–`9` | Ejecutar una acción |
 | `c` | Copiar el texto |
-| `h` | Mostrar u ocultar el historial |
-| `m` | Historial compacto / cómodo |
+| `g` | Descargar |
+| `f` / `F11` | Pantalla completa |
+| `s` | Compartir como página HTML |
+| `n` | Nueva proyección, con archivos tuyos |
+| `h` | Mostrar u ocultar la lista |
+| `m` | Lista compacta / con detalles |
 | `Ctrl+K` / `Ctrl+P` | Paleta de comandos |
 | `d` / `Supr` | Borrar, con confirmación |
-| `q` / `Esc` | Cerrar la ventana |
+| `q` / `Esc` | Cerrar la ventana (`Esc` sale antes de la pantalla completa) |
+| `←` / `→` | Galería: imagen anterior / siguiente |
 | `Espacio` / `←` `→` | Vídeo y audio: reproducir o pausar / saltar 5 s |
 | Rueda / arrastrar / doble clic | Imágenes y diagramas: zoom / mover / ajustar |
 
@@ -238,7 +304,7 @@ Los colores salen de una escala de 12 tonos (al estilo de Radix Colors, calculad
 | `Tab` `↓` `j` / `Shift+Tab` `↑` `k` | Artifact siguiente / anterior |
 | `g` / `G` | Primero / último |
 | `Enter` | Ampliar o reducir el artifact seleccionado |
-| `PgUp` / `PgDn` | Desplazar contenido largo |
+| `PgUp` / `PgDn` | Desplazar contenido largo, o cambiar de imagen en una galería |
 | `c` o `y` | Copiar el texto al portapapeles (botón `[c] Copy`) |
 | `a`, luego `←` `→` y `Enter` | Elegir y ejecutar una acción |
 | `1`–`9` | Ejecutar una acción directamente |
@@ -247,7 +313,7 @@ Los colores salen de una escala de 12 tonos (al estilo de Radix Colors, calculad
 | `?` | Ayuda |
 | `q` / `Ctrl+C` | Cerrar |
 
-El botón **Copy** aparece en los artifacts con contenido textual: `message`, `markdown` y `code` copian su texto original (sin numeración ni estilos), `qr` copia el dato codificado y `table` copia las filas separadas por tabuladores; `mermaid` copia su código y `excalidraw` el formato del portapapeles de Excalidraw. Las imágenes, gráficas, vídeos, audios y secretos no lo muestran.
+El botón **Copy** aparece en los artifacts con contenido textual: `message`, `markdown` y `code` copian su texto original (sin numeración ni estilos), `qr` copia el dato codificado y `table` copia las filas separadas por tabuladores; `mermaid` copia su código y `excalidraw` el formato del portapapeles de Excalidraw. Las imágenes, galerías, gráficas, vídeos, audios y secretos no lo muestran.
 
 ## Configuración
 
@@ -292,6 +358,7 @@ Con el panel abierto:
 ```sh
 sh examples/demo.sh          # Linux / macOS
 pwsh examples/demo.ps1       # Windows
+python examples/gato.py      # juego de gato contra la máquina (necesita Pillow)
 ```
 
 Publica un artifact de cada tipo usando los fixtures de `tests/fixtures/` y espera tu respuesta a una solicitud de aprobación.
@@ -305,9 +372,10 @@ Publica un artifact de cada tipo usando los fixtures de `tests/fixtures/` y espe
 
 ## Limitaciones conocidas
 
+- **Acoplar la ventana**: al no tener barra de título del sistema, el menú de diseños de Windows 11 no aparece sobre la tecla de maximizar.
 - **Ventana en sesiones remotas**: por SSH o sin entorno gráfico la ventana no puede abrirse (o se abre en la máquina remota); usa el visor de terminal. Si falla, el motivo queda en `<home>/window.log`.
 - **Foco**: Windows puede impedir que una ventana lanzada en segundo plano tome el foco del teclado; queda encima, pero a veces hay que hacer clic en ella.
-- **Markdown en la ventana**: sin imágenes embebidas y con las tablas alineadas de forma simple; los enlaces no son clicables a propósito.
+- **Markdown en la ventana**: sin imágenes embebidas; los enlaces no son clicables a propósito.
 - **Excalidraw** se dibuja con trazo limpio, no con el efecto "a mano" de rough.js; las fuentes de Excalidraw se sustituyen por Segoe Print, Segoe UI y Cascadia Code.
 - **Vídeo**: la imagen se decodifica a 1280 px como máximo y se sincroniza con el sonido por reloj; saltar reinicia ffmpeg en la nueva posición.
 - **Secretos**: solo en Windows; en Linux y macOS los comandos `secret` devuelven un error.

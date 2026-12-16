@@ -14,8 +14,8 @@ use crate::{
     time,
 };
 
-pub const ARTIFACT_TYPES: [&str; 12] = [
-    "image", "qr", "message", "markdown", "table", "chart", "code", "mermaid", "excalidraw", "video", "audio", "secret",
+pub const ARTIFACT_TYPES: [&str; 13] = [
+    "image", "gallery", "qr", "message", "markdown", "table", "chart", "code", "mermaid", "excalidraw", "video", "audio", "secret",
 ];
 /// File extensions accepted for video and audio, so a "video" can never be
 /// a program or script in disguise.
@@ -23,7 +23,8 @@ pub const VIDEO_EXTENSIONS: [&str; 13] =
     ["mp4", "m4v", "mov", "mkv", "webm", "avi", "wmv", "flv", "mpg", "mpeg", "ts", "ogv", "3gp"];
 pub const AUDIO_EXTENSIONS: [&str; 12] = ["mp3", "wav", "flac", "ogg", "oga", "opus", "m4a", "aac", "wma", "aiff", "aif", "mka"];
 
-/// Types whose content points at a file in the store's `files/` directory.
+/// Types whose content points at one file in the store's `files/` directory.
+/// A `gallery` points at several; [`file_sources`] knows about both.
 pub const FILE_TYPES: [&str; 3] = ["image", "video", "audio"];
 pub const ACTION_TYPES: [&str; 3] = ["respond", "open_url", "dismiss"];
 
@@ -35,6 +36,7 @@ const MAX_ACTIONS: usize = 9;
 const MAX_URL: usize = 2048;
 const MAX_QR_BYTES: usize = 2000;
 const MAX_COLUMNS: usize = 32;
+pub const MAX_GALLERY: usize = 100;
 
 /// A stored artifact (the full JSON contract).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -267,11 +269,21 @@ pub struct ChartPoint {
     pub value: f64,
 }
 
+/// One picture of a gallery. `source` is a bare file name inside `files/`.
+#[derive(Debug, Clone, PartialEq, Deserialize)]
+pub struct GalleryImage {
+    pub source: String,
+    #[serde(default)]
+    pub caption: Option<String>,
+}
+
 /// Typed, validated view of `Artifact::content`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Content {
     /// `source` is a bare file name inside the store's `files/` directory.
     Image { source: String },
+    /// Several images the user flips through, back and forth.
+    Gallery { images: Vec<GalleryImage> },
     Qr { data: String },
     Message { body: String, level: Level },
     Markdown { text: String },
@@ -293,6 +305,10 @@ pub enum Content {
 #[derive(Deserialize)]
 struct ImageC {
     source: String,
+}
+#[derive(Deserialize)]
+struct GalleryC {
+    images: Vec<GalleryImage>,
 }
 #[derive(Deserialize)]
 struct QrC {
@@ -351,6 +367,7 @@ impl Content {
                 Some(out)
             }
             Content::Image { .. }
+            | Content::Gallery { .. }
             | Content::Chart { .. }
             | Content::Video { .. }
             | Content::Audio { .. }
@@ -372,6 +389,25 @@ impl Content {
                     ));
                 }
                 Content::Image { source: c.source }
+            }
+            "gallery" => {
+                let c: GalleryC = de(kind, content)?;
+                if c.images.is_empty() || c.images.len() > MAX_GALLERY {
+                    return Err(Error::Invalid(format!("gallery needs 1..={MAX_GALLERY} images")));
+                }
+                let mut images = c.images;
+                for (i, image) in images.iter_mut().enumerate() {
+                    if !is_store_file_name(&image.source) {
+                        return Err(Error::Invalid(format!(
+                            "gallery image {i}: source must be a file name inside the store (publish galleries through the CLI)"
+                        )));
+                    }
+                    image.caption = image.caption.take().map(|c| clean_line(&c)).filter(|c| !c.is_empty());
+                    if image.caption.as_ref().is_some_and(|c| c.chars().count() > MAX_DESCRIPTION) {
+                        return Err(Error::Invalid(format!("gallery image {i}: caption is longer than {MAX_DESCRIPTION} characters")));
+                    }
+                }
+                Content::Gallery { images }
             }
             "qr" => {
                 let c: QrC = de(kind, content)?;
@@ -570,6 +606,18 @@ pub fn is_store_file_name(name: &str) -> bool {
     is_valid_id(name) && !name.contains("..")
 }
 
+/// Every store file the content of an artifact of type `kind` points at.
+pub fn file_sources<'a>(kind: &str, content: &'a Value) -> Vec<&'a str> {
+    let source = |v: &'a Value| v.get("source").and_then(Value::as_str);
+    if kind == "gallery" {
+        content.get("images").and_then(Value::as_array).into_iter().flatten().filter_map(source).collect()
+    } else if FILE_TYPES.contains(&kind) {
+        source(content).into_iter().collect()
+    } else {
+        Vec::new()
+    }
+}
+
 /// Only plain `http`/`https` URLs without whitespace, control characters or
 /// embedded credentials may be opened.
 pub fn validate_url(url: &str) -> std::result::Result<(), String> {
@@ -686,6 +734,7 @@ mod tests {
             ("mermaid", json!({"text": "flowchart LR\n  A --> B"})),
             ("excalidraw", json!({"scene": {"elements": [{"type": "rectangle", "x": 0, "y": 0, "width": 10, "height": 10}]}})),
             ("video", json!({"source": "media-1.mp4"})),
+            ("gallery", json!({"images": [{"source": "img-1.png", "caption": "Antes"}, {"source": "img-2.png"}]})),
             ("audio", json!({"source": "media-2.mp3"})),
             ("secret", json!({"name": "github-token", "prompt": "Token con permiso repo"})),
         ];
@@ -708,6 +757,8 @@ mod tests {
         assert!(base("video", json!({"source": "../x.mp4"})).validate(&l).is_err());
         assert!(base("video", json!({"source": "media-1.exe"})).validate(&l).is_err());
         assert!(base("audio", json!({"source": "media-1.mp4.bat"})).validate(&l).is_err());
+        assert!(base("gallery", json!({"images": []})).validate(&l).is_err());
+        assert!(base("gallery", json!({"images": [{"source": "ok.png"}, {"source": "../x.png"}]})).validate(&l).is_err());
         for source in ["../secret.png", "/etc/passwd", "C:\\x.png", "a/b.png", ".hidden", ""] {
             assert!(base("image", json!({"source": source})).validate(&l).is_err(), "{source}");
         }

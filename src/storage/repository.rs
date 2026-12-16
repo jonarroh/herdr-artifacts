@@ -17,7 +17,7 @@ use serde_json::Value;
 use crate::{
     config::Config,
     error::{Error, Result},
-    protocol::{Artifact, ArtifactInput, ArtifactMeta, ArtifactPatch, Content, UserEvent, artifact::FILE_TYPES},
+    protocol::{Artifact, ArtifactInput, ArtifactMeta, ArtifactPatch, Content, UserEvent, artifact::file_sources},
     secrets, time,
 };
 
@@ -89,6 +89,10 @@ impl Repository {
         let now = time::rfc3339_millis(time::now_millis());
         let id = input.id.unwrap_or_else(|| format!("art-{}", random_hex(4)));
         let previous = self.load(&id).ok();
+        let last_revision = match &previous {
+            Some(p) => p.revision,
+            None => self.last_answered_revision(&id),
+        };
         let mut artifact = Artifact {
             id,
             title: input.title.unwrap_or_else(|| input.kind.clone()),
@@ -106,7 +110,7 @@ impl Repository {
             actions: input.actions,
             risk: input.risk,
             reversible: input.reversible,
-            revision: previous.as_ref().map_or(1, |p| p.revision + 1),
+            revision: last_revision.saturating_add(1),
             response: None,
         };
         self.store(&mut artifact, previous.as_ref())
@@ -123,6 +127,15 @@ impl Repository {
         artifact.updated_at = Some(time::rfc3339_millis(time::now_millis()));
         artifact.response = None;
         self.store(&mut artifact, Some(&previous))
+    }
+
+    /// The highest revision of `id` in the event log, 0 if it has none. A new
+    /// artifact that takes the id of a deleted one goes on from there: with a
+    /// lower revision, `wait` would take an old approval as its answer.
+    fn last_answered_revision(&self, id: &str) -> u32 {
+        // If the log cannot be read, `wait` cannot find old answers either.
+        let (events, _) = read_events(&self.cfg, 0).unwrap_or_default();
+        events.iter().filter(|e| e.artifact_id == id).map(|e| e.revision).max().unwrap_or(0)
     }
 
     /// Record which action the user chose, without bumping the revision.
@@ -144,15 +157,20 @@ impl Repository {
         let content = artifact.validate(&self.cfg.limits)?;
         match &content {
             Content::Image { source } => self.check_image(source)?,
+            Content::Gallery { images } => images.iter().try_for_each(|image| self.check_image(&image.source))?,
             Content::Video { source } | Content::Audio { source } => self.check_media(source)?,
             _ => {}
         }
         let meta = self.write_artifact(artifact)?;
-        // The old file is unreferenced once the new version is stored.
-        if let Some(old) = previous.and_then(file_source)
-            && file_source(artifact) != Some(old) {
-                let _ = fs::remove_file(self.cfg.files_dir().join(old));
+        // Files the new version no longer uses are unreferenced once it is stored.
+        if let Some(previous) = previous {
+            let kept = file_sources(&artifact.kind, &artifact.content);
+            for old in file_sources(&previous.kind, &previous.content) {
+                if !kept.contains(&old) {
+                    discard_file(&self.cfg, old);
+                }
             }
+        }
         self.prune();
         Ok(meta)
     }
@@ -188,8 +206,8 @@ impl Repository {
     }
 
     fn delete_files(&self, artifact: &Artifact) {
-        if let Some(source) = file_source(artifact) {
-            let _ = fs::remove_file(self.cfg.files_dir().join(source));
+        for source in file_sources(&artifact.kind, &artifact.content) {
+            discard_file(&self.cfg, source);
         }
         let _ = fs::remove_file(self.meta_path(&artifact.id));
         let _ = fs::remove_file(self.data_path(&artifact.id));
@@ -258,15 +276,10 @@ fn sort_key(meta: &ArtifactMeta) -> (u64, String) {
     (time::parse_rfc3339_millis(&meta.created_at).unwrap_or(0), meta.id.clone())
 }
 
-/// The store file an image, video or audio artifact points at.
-fn file_source(artifact: &Artifact) -> Option<&str> {
-    FILE_TYPES.contains(&artifact.kind.as_str()).then(|| artifact.content.get("source")?.as_str()).flatten()
-}
-
 /// Mask the values of the secrets kept in the Windows Credential Manager
 /// wherever they appear in an artifact's text: a secret must never end up on
 /// screen or on disk because an agent pasted it into a report.
-fn redact_secrets(artifact: &mut Artifact) {
+pub(crate) fn redact_secrets(artifact: &mut Artifact) {
     let values = secrets::values();
     if values.is_empty() {
         return;

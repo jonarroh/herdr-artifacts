@@ -2,7 +2,7 @@
 //!
 //! Raw HTML is never interpreted: it is shown as dimmed literal text.
 
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 use ratatui::{
     style::{Color, Modifier, Style},
     text::{Line, Span},
@@ -32,12 +32,120 @@ struct Builder {
     quotes: usize,
     in_code: bool,
     links: Vec<String>,
+    table: Option<Table>,
+}
+
+#[derive(Default)]
+struct Table {
+    align: Vec<Alignment>,
+    /// The header, then the body.
+    rows: Vec<Vec<Vec<Span<'static>>>>,
 }
 
 const CODE: Style = Style::new().fg(Color::Yellow);
 const DIM: Style = Style::new().fg(Color::DarkGray);
 
+/// Break styled text into lines of at most `width` cells, at spaces when
+/// possible. A word longer than a whole line is cut.
+fn wrap(spans: &[Span<'static>], width: usize) -> Vec<Vec<Span<'static>>> {
+    let width = width.max(1);
+    let mut lines: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    let mut used = 0;
+    // A word may change style halfway, so words are lists of styled pieces.
+    let mut words: Vec<Vec<Span<'static>>> = vec![Vec::new()];
+    for span in spans {
+        for (i, piece) in span.content.split(' ').enumerate() {
+            if i > 0 {
+                words.push(Vec::new());
+            }
+            if !piece.is_empty() {
+                words.last_mut().expect("never empty").push(Span::styled(piece.to_string(), span.style));
+            }
+        }
+    }
+    for word in words.into_iter().filter(|w| !w.is_empty()) {
+        let length: usize = word.iter().map(Span::width).sum();
+        if used > 0 && used + 1 + length > width {
+            lines.push(Vec::new());
+            used = 0;
+        } else if used > 0 {
+            lines.last_mut().expect("never empty").push(Span::raw(" "));
+            used += 1;
+        }
+        for piece in word {
+            if used + piece.width() <= width {
+                used += piece.width();
+                lines.last_mut().expect("never empty").push(piece);
+                continue;
+            }
+            let mut part = String::new();
+            for c in piece.content.chars() {
+                let w = Span::raw(c.to_string()).width();
+                if used + w > width && used > 0 {
+                    lines.last_mut().expect("never empty").push(Span::styled(std::mem::take(&mut part), piece.style));
+                    lines.push(Vec::new());
+                    used = 0;
+                }
+                part.push(c);
+                used += w;
+            }
+            lines.last_mut().expect("never empty").push(Span::styled(part, piece.style));
+        }
+    }
+    lines
+}
+
 impl Builder {
+    /// Draw a finished table with aligned columns, wrapping long cells.
+    fn table(&mut self, table: Table) {
+        const GAP: usize = 3;
+        let columns = table.rows.first().map_or(0, Vec::len);
+        if columns == 0 {
+            return;
+        }
+        let width = usize::from(self.width).saturating_sub(self.quotes * 2 + GAP * (columns - 1)).max(columns);
+        let cell_width = |cell: &Vec<Span>| cell.iter().map(Span::width).sum::<usize>();
+        let longest_word = |cell: &Vec<Span>| {
+            let text: String = cell.iter().map(|s| s.content.as_ref()).collect();
+            text.split_whitespace().map(|w| Span::raw(w.to_string()).width()).max().unwrap_or(0)
+        };
+        let widest = |i: usize, f: &dyn Fn(&Vec<Span>) -> usize| {
+            table.rows.iter().filter_map(|r| r.get(i)).map(f).max().unwrap_or(0).max(1)
+        };
+        let natural: Vec<f32> = (0..columns).map(|i| widest(i, &cell_width) as f32).collect();
+        // No minimum above a fair share: the table must never be too wide.
+        let minimum: Vec<f32> = (0..columns).map(|i| widest(i, &longest_word).min(width / columns).max(1) as f32).collect();
+        let widths: Vec<usize> =
+            super::table::fit_columns(&natural, &minimum, width as f32).into_iter().map(|w| (w as usize).max(1)).collect();
+
+        for (r, row) in table.rows.iter().enumerate() {
+            let cells: Vec<_> = (0..columns).map(|i| wrap(row.get(i).map_or(&[][..], Vec::as_slice), widths[i])).collect();
+            for l in 0..cells.iter().map(Vec::len).max().unwrap_or(1) {
+                for (i, cell) in cells.iter().enumerate() {
+                    if i > 0 {
+                        self.current.push(Span::styled(" │ ", DIM));
+                    }
+                    let line = cell.get(l).cloned().unwrap_or_default();
+                    let free = widths[i].saturating_sub(line.iter().map(Span::width).sum());
+                    let before = match table.align.get(i) {
+                        Some(Alignment::Right) => free,
+                        Some(Alignment::Center) => free / 2,
+                        _ => 0,
+                    };
+                    self.current.push(Span::raw(" ".repeat(before)));
+                    self.current.extend(line);
+                    self.current.push(Span::raw(" ".repeat(free - before)));
+                }
+                self.flush();
+            }
+            if r == 0 {
+                let rule: Vec<String> = widths.iter().map(|w| "─".repeat(*w)).collect();
+                self.current.push(Span::styled(rule.join("─┼─"), DIM));
+                self.flush();
+            }
+        }
+    }
+
     fn style(&self) -> Style {
         self.styles.last().copied().unwrap_or_default()
     }
@@ -150,7 +258,21 @@ impl Builder {
                 self.current.push(Span::styled("[image: ", DIM));
                 self.styles.push(DIM);
             }
-            Tag::TableHead => self.push_style(|s| s.add_modifier(Modifier::BOLD)),
+            Tag::Table(align) => {
+                self.blank();
+                self.table = Some(Table { align, rows: Vec::new() });
+            }
+            Tag::TableHead => {
+                self.push_style(|s| s.add_modifier(Modifier::BOLD));
+                if let Some(table) = &mut self.table {
+                    table.rows.push(Vec::new());
+                }
+            }
+            Tag::TableRow => {
+                if let Some(table) = &mut self.table {
+                    table.rows.push(Vec::new());
+                }
+            }
             _ => {}
         }
     }
@@ -200,11 +322,19 @@ impl Builder {
             }
             TagEnd::TableHead => {
                 self.styles.pop();
-                self.flush();
             }
-            TagEnd::TableRow => self.flush(),
-            TagEnd::TableCell => self.current.push(Span::styled(" │ ", DIM)),
-            TagEnd::Table => self.blank(),
+            TagEnd::TableCell => {
+                let cell = std::mem::take(&mut self.current);
+                if let Some(row) = self.table.as_mut().and_then(|t| t.rows.last_mut()) {
+                    row.push(cell);
+                }
+            }
+            TagEnd::Table => {
+                if let Some(table) = self.table.take() {
+                    self.table(table);
+                }
+                self.blank();
+            }
             _ => {}
         }
     }
@@ -256,8 +386,27 @@ mod tests {
     }
 
     #[test]
-    fn tables_become_rows() {
-        let out = plain("| a | b |\n|---|---|\n| 1 | 2 |");
-        assert_eq!(out, ["a │ b │ ", "1 │ 2 │ "]);
+    fn tables_have_aligned_columns() {
+        let out = plain("| name | n |\n|---|--:|\n| a | 1 |\n| long | 200 |");
+        assert_eq!(out, ["name │   n", "─────┼────", "a    │   1", "long │ 200"]);
+    }
+
+    #[test]
+    fn long_cells_wrap_inside_their_column() {
+        let out = plain("| **#** | **Descripción** |\n|:---:|---|\n| RNF-01 | El asistente de IA **nunca recibe** ni devuelve cifras de compra |");
+        assert_eq!(
+            out,
+            [
+                "  #    │ Descripción                    ",
+                "───────┼────────────────────────────────",
+                "RNF-01 │ El asistente de IA nunca recibe",
+                "       │ ni devuelve cifras de compra   ",
+            ]
+        );
+        assert!(out.iter().all(|l| l.chars().count() <= 40), "{out:?}");
+        // A word longer than its column is cut instead of widening the table.
+        let out = plain(&format!("| a | b |\n|---|---|\n| {} | x |", "y".repeat(90)));
+        assert!(out.iter().all(|l| l.chars().count() <= 40), "{out:?}");
+        assert_eq!(out.iter().map(|l| l.matches('y').count()).sum::<usize>(), 90);
     }
 }

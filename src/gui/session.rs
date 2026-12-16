@@ -182,9 +182,9 @@ impl Session {
             return None;
         }
         let mut question = match action.kind.as_str() {
-            "open_url" => format!("Open this URL in your browser?\n\n{}", action.url().unwrap_or_default()),
-            "dismiss" => format!("'{}' will delete this slide. Continue?", action.label),
-            _ => format!("Send '{}' to {}?", action.label, artifact.agent_id.as_deref().unwrap_or("the agent")),
+            "open_url" => format!("¿Abrir esta dirección en tu navegador?\n\n{}", action.url().unwrap_or_default()),
+            "dismiss" => format!("«{}» borrará esta proyección. ¿Continuar?", action.label),
+            _ => format!("¿Responder «{}» a {}?", action.label, agent(artifact)),
         };
         // Repeat what is at stake: the dialog hides the window behind it.
         let stakes = stakes(artifact);
@@ -201,7 +201,7 @@ impl Session {
             return None;
         }
         let question = format!(
-            "Delete '{}'?\nThis removes it from the history.",
+            "¿Eliminar «{}»?\nSe quita de la lista y no se puede recuperar.",
             self.current.as_ref()?.artifact.title
         );
         self.ask(Pending::Dismiss, question, false)
@@ -225,7 +225,7 @@ impl Session {
             Ok(artifact) if artifact.revision == ask.revision => self.run(&artifact, ask.pending),
             _ => {
                 self.status =
-                    Some(("The slide changed while you were deciding; nothing was done.".to_string(), true));
+                    Some(("La proyección cambió mientras decidías; no se hizo nada.".to_string(), true));
             }
         }
     }
@@ -237,7 +237,7 @@ impl Session {
             Pending::Dismiss => actions::dismiss(&mut self.repo, artifact),
         };
         self.status = Some(match result {
-            Ok(outcome) => (outcome.describe(artifact), false),
+            Ok(outcome) => (describe(&outcome, artifact), false),
             Err(e) => (e.to_string(), true),
         });
         self.keep_selection(previous);
@@ -267,12 +267,25 @@ impl Session {
             .append_event(&actions::build_event(&artifact, kind, Some(&action)))
             .and_then(|()| self.repo.set_response(&artifact.id, id));
         self.status = Some(match result {
-            Ok(_) if saved => (format!("Saved as {}{name}", crate::secrets::PREFIX), false),
-            Ok(_) => ("The agent was told you declined".to_string(), false),
+            Ok(_) if saved => (format!("Guardado como {}{name}", crate::secrets::PREFIX), false),
+            Ok(_) => ("El agente sabe que no quieres compartirlo".to_string(), false),
             Err(e) => (e.to_string(), true),
         });
         let previous = self.selected_index().unwrap_or(0);
         self.keep_selection(previous);
+    }
+}
+
+/// Who published it, as it reads in a sentence.
+pub fn agent(artifact: &Artifact) -> &str {
+    artifact.agent_id.as_deref().unwrap_or("el agente")
+}
+
+fn describe(outcome: &Outcome, artifact: &Artifact) -> String {
+    match outcome {
+        Outcome::Responded { label } => format!("Respondiste «{label}» a {}", agent(artifact)),
+        Outcome::Opened { url } => format!("Se abrió {url}"),
+        Outcome::Dismissed => format!("Se eliminó «{}»", artifact.title),
     }
 }
 
@@ -286,15 +299,15 @@ pub fn stakes(artifact: &Artifact) -> Vec<String> {
     let mut lines = Vec::new();
     if let Some(risk) = artifact.risk {
         let risk = match risk {
-            Risk::Low => "low",
-            Risk::Medium => "medium",
-            Risk::High => "high",
+            Risk::Low => "bajo",
+            Risk::Medium => "medio",
+            Risk::High => "alto",
         };
-        lines.push(format!("Risk: {risk}"));
+        lines.push(format!("Riesgo: {risk}"));
     }
     match artifact.reversible {
-        Some(false) => lines.push("This cannot be undone.".to_string()),
-        Some(true) => lines.push("This can be undone.".to_string()),
+        Some(false) => lines.push("No se puede deshacer.".to_string()),
+        Some(true) => lines.push("Se puede deshacer.".to_string()),
         None => {}
     }
     lines

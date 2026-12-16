@@ -56,7 +56,7 @@ impl Default for UiState {
     }
 }
 
-const SCROLL_STEP: u16 = 5;
+pub const SCROLL_STEP: u16 = 5;
 
 impl UiState {
     /// `count` is the number of artifacts; `confirm` has one flag per action

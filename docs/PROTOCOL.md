@@ -42,7 +42,7 @@ Versión del protocolo: `1`.
 | `risk` | string | Opcional | `low`, `medium` o `high`: qué está en juego si el usuario aprueba |
 | `reversible` | bool | Opcional | Si lo que disparan las acciones se puede deshacer |
 | `updated_at` | RFC 3339 | Lo gestiona el plugin | Presente tras la primera actualización |
-| `revision` | entero | Lo gestiona el plugin | Empieza en 1 y sube con cada cambio |
+| `revision` | entero | Lo gestiona el plugin | Empieza en 1 y sube con cada cambio. Si el `id` es de un artifact borrado que tuvo eventos, sigue desde la última revisión de esos eventos |
 | `response` | string | Lo gestiona el plugin | Id de la última acción elegida; se borra al actualizar |
 
 Los caracteres de control se eliminan de todos los textos. Los campos desconocidos se ignoran, de modo que un cliente más nuevo puede enviar campos que esta versión no conoce.
@@ -56,6 +56,14 @@ Los caracteres de control se eliminan de todos los textos. Los campos desconocid
 ```
 
 `source` es el nombre de un archivo dentro del directorio `files/` del almacén. El CLI se encarga: `publish image ./qr.png` copia el archivo y escribe el nombre. Con `publish json`, `source` puede ser una ruta local y el CLI la ingiere igual. Formatos: PNG, JPEG, GIF, WebP y BMP.
+
+### `gallery`
+
+```json
+{ "images": [ { "source": "img-1a2b.png", "caption": "Antes" }, { "source": "img-3c4d.png" } ] }
+```
+
+De 1 a 100 imágenes, con las mismas reglas que `image`; `caption` es opcional (hasta 1000 caracteres). Con `publish json`, cada `source` puede ser una ruta local.
 
 ### `qr`
 
@@ -248,12 +256,13 @@ proyector wait <id> [--timeout SEGUNDOS]   # el siguiente evento de ese artifact
 proyector events [--follow] [--artifact ID]
 ```
 
-`wait` devuelve el primer evento cuyo `revision` sea igual o mayor que la revisión actual del artifact. Encuentra también respuestas dadas antes de empezar a esperar, así que no hay carrera entre publicar y esperar. Al actualizar el artifact sube la revisión y las respuestas anteriores dejan de contar: una actualización equivale a una pregunta nueva.
+`wait` devuelve el primer evento cuyo `revision` sea igual o mayor que la revisión actual del artifact. Encuentra también respuestas dadas antes de empezar a esperar, así que no hay carrera entre publicar y esperar. Al actualizar el artifact sube la revisión y las respuestas anteriores dejan de contar: una actualización equivale a una pregunta nueva. Lo mismo pasa al reutilizar el `id` de un artifact borrado: las respuestas que recibió el anterior no cuentan para el nuevo.
 
 El archivo se recorta a las últimas 1000 líneas cuando supera 2 MB.
 
 ## 6. Extensión
 
+- **Extensiones**: `publish <tipo>` ejecuta en el CLI la extensión instalada con ese nombre, que responde con un artifact de un tipo integrado. Ni el protocolo ni el almacén ven el tipo original.
 - **Nuevos tipos de artifact**: un valor nuevo de `type` con su `content`. El sobre no cambia.
 - **Nuevas operaciones**: un valor nuevo de `op`.
 - **Nuevos eventos**: un valor nuevo de `type` en el evento. Los lectores deben ignorar los que no conozcan.

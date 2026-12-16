@@ -170,6 +170,28 @@ fn publishing_reaches_a_running_viewer_over_ipc() {
 }
 
 #[test]
+fn an_answer_never_passes_to_a_new_artifact_with_the_same_id() {
+    let home = TempHome::new();
+    let h = home.path();
+    let ask = |body: &str| ok(h, &["publish", "message", "--id", "deploy", "--body", body, "--action", "yes:Sí", "--action", "no:No"]);
+    let answer = |index: usize| {
+        let mut repo = Repository::open(home.cfg.clone()).unwrap();
+        let artifact = repo.load("deploy").unwrap();
+        actions::execute(&mut repo, &artifact, index, &|_| Ok(())).unwrap();
+    };
+    assert_eq!(ask("Deploy to staging?")["revision"], 1);
+    answer(0);
+    assert_eq!(ok(h, &["wait", "deploy", "--timeout", "5"])["action_id"], "yes");
+
+    // Deleted, and the id used again for another question.
+    ok(h, &["remove", "deploy"]);
+    assert_eq!(ask("Deploy to production?")["revision"], 2);
+    assert_eq!(run(h, &["wait", "deploy", "--timeout", "1"]).status.code(), Some(2), "nobody answered this one");
+    answer(1);
+    assert_eq!(ok(h, &["wait", "deploy", "--timeout", "5"])["action_id"], "no");
+}
+
+#[test]
 fn wait_returns_the_users_response() {
     let home = TempHome::new();
     let h = home.path();
@@ -247,4 +269,171 @@ fn secret_requests_never_carry_a_value() {
     assert_eq!(artifact["type"], "secret");
     assert_eq!(artifact["content"], json!({"name": "api-key", "prompt": "Clave de la API"}));
     fails(h, &["secret", "request", "../bad"], "invalid");
+}
+
+#[test]
+fn galleries_keep_every_image_and_clean_up_after_themselves() {
+    let home = TempHome::new();
+    let h = home.path();
+    let files = |h: &Path| std::fs::read_dir(h.join("files")).map(|d| d.count()).unwrap_or(0);
+    let path = |p: std::path::PathBuf| p.to_string_lossy().into_owned();
+    let (a, b, c) = (path(write_png(h, "antes.png", 16)), path(write_png(h, "despues.png", 24)), path(write_png(h, "otra.png", 32)));
+
+    ok(h, &["publish", "gallery", &a, &b, &c, "--id", "g", "--title", "Pantallas", "--caption", "Antes del cambio"]);
+    let images = show(h, "g")["content"]["images"].clone();
+    let captions: Vec<&str> = images.as_array().unwrap().iter().map(|i| i["caption"].as_str().unwrap()).collect();
+    assert_eq!(captions, ["Antes del cambio", "despues", "otra"], "captions default to the file name");
+    assert_eq!(files(h), 3);
+
+    // Replacing it drops the pictures it no longer uses.
+    ok(h, &["publish", "gallery", &a, &b, "--id", "g"]);
+    assert_eq!(files(h), 2);
+
+    // Through the JSON contract, by path.
+    let contract = h.join("g.json");
+    let json = json!({"type": "gallery", "id": "j", "content": {"images": [{"source": a, "caption": "A"}, {"source": b}]}});
+    std::fs::write(&contract, json.to_string()).unwrap();
+    ok(h, &["publish", "json", contract.to_str().unwrap()]);
+    assert_eq!(files(h), 4);
+
+    // All or nothing, and a failed republish must not touch the stored one.
+    fails(h, &["publish", "gallery", &a, "missing.png"], "invalid");
+    let stored = json!({"type": "gallery", "id": "j", "content": show(h, "j")["content"], "actions": [{"id": "x", "label": "X", "type": "exec"}]});
+    std::fs::write(&contract, stored.to_string()).unwrap();
+    fails(h, &["publish", "json", contract.to_str().unwrap()], "invalid");
+    assert_eq!(files(h), 4);
+    fails(h, &["publish", "image", &a, &b], "invalid");
+    fails(h, &["update", "g", "--source", &a], "invalid");
+
+    ok(h, &["remove", "g"]);
+    ok(h, &["remove", "j"]);
+    assert_eq!(files(h), 0);
+}
+
+/// Install an extension that runs `script` with the platform's shell.
+fn install(home: &Path, name: &str, script: &str, timeout: u64) {
+    let dir = home.join("extensions").join(name);
+    std::fs::create_dir_all(&dir).unwrap();
+    let command = if cfg!(windows) {
+        std::fs::write(dir.join("run.ps1"), script).unwrap();
+        json!(["powershell", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", "run.ps1"])
+    } else {
+        std::fs::write(dir.join("run.sh"), script).unwrap();
+        json!(["sh", "run.sh"])
+    };
+    let manifest = json!({"command": command, "description": "Prueba", "timeout_seconds": timeout});
+    std::fs::write(dir.join("extension.json"), manifest.to_string()).unwrap();
+}
+
+#[test]
+fn extensions_turn_their_own_types_into_built_in_ones() {
+    let home = TempHome::new();
+    let h = home.path();
+    let pick = |windows: &'static str, unix: &'static str| if cfg!(windows) { windows } else { unix };
+
+    // The published text arrives on stdin; the answer is a built-in type.
+    install(
+        h,
+        "shout",
+        pick(
+            "$t = [Console]::In.ReadToEnd().Trim().ToUpper(); @{type='message'; content=@{body=\"$env:PROYECTOR_TYPE $t\"}} | ConvertTo-Json -Compress",
+            "t=$(tr a-z A-Z); printf '{\"type\":\"message\",\"content\":{\"body\":\"%s %s\"}}' \"$PROYECTOR_TYPE\" \"$t\"",
+        ),
+        30,
+    );
+    ok(h, &["publish", "shout", "--body", "hola", "--id", "s", "--action", "ok:Vale"]);
+    let a = show(h, "s");
+    assert_eq!((a["type"].as_str(), a["content"]["body"].as_str()), (Some("message"), Some("shout HOLA")));
+    assert_eq!((a["title"].as_str(), a["actions"][0]["id"].as_str()), (Some("shout"), Some("ok")), "flags still apply");
+
+    // Images it leaves in PROYECTOR_OUT are copied, then the directory goes away.
+    let png = write_png(h, "pic.png", 16);
+    install(
+        h,
+        "copy",
+        pick(
+            "Copy-Item $env:PROYECTOR_SOURCE \"$env:PROYECTOR_OUT/a.png\"; '{\"type\":\"gallery\",\"content\":{\"images\":[{\"source\":\"a.png\"}]}}'",
+            "cp \"$PROYECTOR_SOURCE\" \"$PROYECTOR_OUT/a.png\"; echo '{\"type\":\"gallery\",\"content\":{\"images\":[{\"source\":\"a.png\"}]}}'",
+        ),
+        30,
+    );
+    ok(h, &["publish", "copy", png.to_str().unwrap(), "--id", "c"]);
+    assert_eq!(show(h, "c")["title"], "pic.png");
+    assert!(show(h, "c")["content"]["images"][0]["source"].as_str().unwrap().starts_with("img-"));
+    let left = std::fs::read_dir(h).unwrap().flatten().filter(|e| e.file_name().to_string_lossy().starts_with("tmp-")).count();
+    assert_eq!(left, 0);
+
+    // What goes wrong is reported, and nothing is published.
+    install(h, "broken", pick("[Console]::Error.WriteLine('falta el token'); exit 3", "echo 'falta el token' >&2; exit 3"), 30);
+    let out = run(h, &["publish", "broken"]);
+    assert!(!out.status.success() && String::from_utf8_lossy(&out.stderr).contains("falta el token"), "{out:?}");
+    install(h, "chatty", "echo hola", 30);
+    fails(h, &["publish", "chatty"], "invalid");
+    install(h, "nested", pick("'{\"type\":\"shout\",\"content\":{}}'", "echo '{\"type\":\"shout\",\"content\":{}}'"), 30);
+    fails(h, &["publish", "nested"], "invalid");
+    install(h, "slow", pick("Start-Sleep 20", "sleep 20"), 1);
+    let started = std::time::Instant::now();
+    fails(h, &["publish", "slow"], "invalid");
+    assert!(started.elapsed().as_secs() < 10, "stopped at its time limit");
+
+    // Built-in types cannot be replaced, and the list says so.
+    install(h, "message", "echo no", 30);
+    ok(h, &["publish", "message", "--body", "normal", "--id", "m"]);
+    assert_eq!(show(h, "m")["content"]["body"], "normal");
+    fails(h, &["publish", "nope"], "invalid");
+    let found = ok(h, &["extensions", "--json"]);
+    let find = |name: &str| found.as_array().unwrap().iter().find(|e| e["name"] == name).unwrap().clone();
+    assert_eq!(find("shout")["description"], "Prueba");
+    assert!(find("message")["error"].as_str().unwrap().contains("built in"));
+}
+
+#[test]
+fn share_writes_one_page_that_carries_everything_and_nothing_private() {
+    let home = TempHome::new();
+    let h = home.path();
+    let page = |id: &str| {
+        let path = h.join(format!("{id}.html"));
+        let r = ok(h, &["share", id, "--output", path.to_str().unwrap()]);
+        assert_eq!(r["bytes"], json!(std::fs::metadata(&path).unwrap().len()));
+        std::fs::read_to_string(path).unwrap()
+    };
+    let (a, b) = (write_png(h, "a.png", 32), write_png(h, "b.png", 48));
+    let (a, b) = (a.to_str().unwrap(), b.to_str().unwrap());
+    ok(h, &["publish", "gallery", a, b, "--caption", "Before <1>", "--caption", "After", "--id", "g", "--title", "A & B",
+        "--status", "internal-state", "--action", "go:Secret button"]);
+    let html = page("g");
+    assert_eq!(html.matches("src=\"data:image/png;base64,").count(), 2);
+    assert!(html.contains("<h1>A &amp; B</h1>") && html.contains("Before &lt;1&gt;"));
+    for private in ["cli-test", "test-agent", "internal-state", "Secret button"] {
+        assert!(!html.contains(private), "{private} leaked");
+    }
+    assert!(html.contains("default-src 'none'") && !html.contains("src=\"http") && !html.contains("href=\"http"));
+
+    // Every other type makes a page too.
+    let f = |name: &str| fixture(name).to_string_lossy().into_owned();
+    ok(h, &["publish", "markdown", &f("report.md"), "--id", "md"]);
+    ok(h, &["publish", "message", "--body", "Done", "--level", "success", "--id", "msg"]);
+    ok(h, &["publish", "qr", "--data", "https://example.com", "--id", "qr"]);
+    ok(h, &["publish", "code", "--body", "fn main() {}", "--language", "rust", "--id", "code"]);
+    ok(h, &["publish", "mermaid", "--body", "flowchart LR; A-->B", "--id", "mermaid"]);
+    ok(h, &["publish", "chart", "--point", "a=1", "--point", "b=2", "--style", "line", "--id", "chart"]);
+    ok(h, &["publish", "image", a, "--id", "img"]);
+    for id in ["md", "msg", "qr", "code", "mermaid", "chart", "img"] {
+        assert!(page(id).trim_end().ends_with("</html>"), "{id}");
+    }
+
+    // Its own page is refreshed; someone else's file is left alone.
+    page("g");
+    let other = h.join("index.html");
+    std::fs::write(&other, "<html>mine</html>").unwrap();
+    fails(h, &["share", "g", "--output", other.to_str().unwrap()], "io");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "<html>mine</html>");
+
+    let secret = h.join("secret.json");
+    std::fs::write(&secret, r#"{"id":"s","type":"secret","title":"T","content":{"name":"tok"}}"#).unwrap();
+    ok(h, &["publish", "json", secret.to_str().unwrap()]);
+    fails(h, &["share", "s"], "invalid");
+    fails(h, &["share", "nope"], "not_found");
+    let left: Vec<_> = std::fs::read_dir(h).unwrap().flatten().filter(|e| e.path().extension().is_some_and(|x| x == "part")).collect();
+    assert!(left.is_empty(), "{left:?}");
 }

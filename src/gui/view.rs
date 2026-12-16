@@ -9,19 +9,19 @@ use eframe::egui::{
     self, Align2, Color32, ColorImage, FontId, Key, Modifiers, Rect, RichText, ScrollArea, Sense, Stroke,
     TextFormat, TextStyle, TextureHandle, TextureOptions, Ui, pos2, text::LayoutJob, vec2,
 };
-use pulldown_cmark::{CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
+use pulldown_cmark::{Alignment, CodeBlockKind, Event, HeadingLevel, Options, Parser, Tag, TagEnd};
 
 use super::{
     Intent,
     media::{self, Kind, Player},
-    size, theme,
+    shell, theme,
 };
 use crate::{
     config::Config,
     diagram::{self, excalidraw, mermaid},
     highlight,
-    protocol::{Artifact, ChartPoint, ChartStyle, Content, Level, artifact::is_store_file_name},
-    renderer::{image::decode, qr::Matrix},
+    protocol::{Artifact, ChartPoint, ChartStyle, Content, GalleryImage, Level, artifact::is_store_file_name},
+    renderer::{image::decode, qr::Matrix, table::fit_columns},
     secrets,
 };
 
@@ -29,6 +29,14 @@ use crate::{
 const MAX_TEXTURE_SIDE: u32 = 2048;
 /// Light border around a QR code, in modules, so cameras can read it.
 const QR_QUIET: usize = 4;
+
+/// A message this short is shown large and centred, like a headline.
+const HEADLINE_CHARS: usize = 60;
+
+fn is_headline(body: &str) -> bool {
+    let body = body.trim();
+    !body.contains('\n') && body.chars().count() <= HEADLINE_CHARS
+}
 
 type Texture = Result<TextureHandle, String>;
 
@@ -112,12 +120,30 @@ pub struct Cache {
     /// Pan and zoom of the picture on screen, once the user has moved it;
     /// until then it is fitted to the space every frame.
     scene: Option<SceneState>,
+    /// Which picture of each gallery was on screen, by artifact id.
+    gallery: HashMap<String, usize>,
     /// The player for the video or audio on screen.
     media: Option<(String, Result<Player, String>)>,
     pub secret: Option<SecretForm>,
 }
 
 impl Cache {
+    /// Whether a video or a sound is playing right now.
+    pub fn is_playing(&self) -> bool {
+        matches!(&self.media, Some((_, Ok(player))) if player.playing)
+    }
+
+    /// Which of a gallery's `count` pictures is on screen. It may have
+    /// shrunk since it was last shown.
+    pub fn picture_index(&self, id: &str, count: usize) -> usize {
+        gallery_step(self.gallery.get(id).copied().unwrap_or(0), count, 0)
+    }
+
+    pub fn turn(&mut self, id: &str, count: usize, delta: isize) {
+        let index = gallery_step(self.picture_index(id, count), count, delta);
+        self.gallery.insert(id.to_string(), index);
+    }
+
     /// Forget what belongs to another slide: stop playback, wipe a half-typed
     /// secret. Called with whatever is on screen now.
     pub fn retain(&mut self, artifact: Option<&Artifact>) {
@@ -174,18 +200,9 @@ impl Cache {
 
 /// Draw the artifact's content into the remaining space of `ui`.
 pub(super) fn content(ui: &mut Ui, artifact: &Artifact, content: &Content, cache: &mut Cache, cfg: &Config, intents: &mut Vec<Intent>) {
-    let images = &mut cache.images;
     match content {
-        Content::Image { source } => match images.get(ui.ctx(), cfg, source) {
-            Ok(texture) => {
-                let texture = texture.clone();
-                // One image pixel per physical pixel at 1:1.
-                let natural = texture.size_vec2() / ui.ctx().pixels_per_point();
-                // Fitted to the window, small images growing at most 4x.
-                zoomable(ui, &mut cache.scene, key(("image", source)), &texture, natural, Some(4.0));
-            }
-            Err(e) => error(ui, &format!("Cannot display image: {e}")),
-        },
+        Content::Image { source } => picture(ui, cache, cfg, source),
+        Content::Gallery { images } => gallery(ui, &artifact.id, images, cache, cfg),
         Content::Qr { data } => qr(ui, data),
         Content::Message { body, level } => message(ui, body, *level),
         Content::Markdown { text } => {
@@ -216,16 +233,74 @@ pub(super) fn content(ui: &mut Ui, artifact: &Artifact, content: &Content, cache
     }
 }
 
+/// One image from the store, with zoom.
+fn picture(ui: &mut Ui, cache: &mut Cache, cfg: &Config, source: &str) {
+    match cache.images.get(ui.ctx(), cfg, source) {
+        Ok(texture) => {
+            let texture = texture.clone();
+            // One image pixel per physical pixel at 1:1.
+            let natural = texture.size_vec2() / ui.ctx().pixels_per_point();
+            // Fitted to the window, small images growing at most 4x.
+            zoomable(ui, &mut cache.scene, key(("image", source)), &texture, natural, Some(4.0));
+        }
+        Err(e) => error(ui, &format!("No se puede mostrar la imagen: {e}")),
+    }
+}
+
+/// The picture a gallery moves to. The ends stop instead of wrapping, so the
+/// user can tell when they have seen them all.
+fn gallery_step(index: usize, count: usize, delta: isize) -> usize {
+    index.min(count.saturating_sub(1)).saturating_add_signed(delta).min(count.saturating_sub(1))
+}
+
+/// Several pictures, one at a time; the arrow keys go both ways, like the
+/// buttons under the screen.
+fn gallery(ui: &mut Ui, id: &str, images: &[GalleryImage], cache: &mut Cache, cfg: &Config) {
+    let count = images.len();
+    let mut index = cache.picture_index(id, count);
+    if ui.is_enabled() && !ui.ctx().egui_wants_keyboard_input() {
+        let last = count.saturating_sub(1);
+        let target = ui.input_mut(|i| {
+            let mut pressed = |key| i.consume_key(Modifiers::NONE, key);
+            let (left, right) = (pressed(Key::ArrowLeft), pressed(Key::ArrowRight));
+            let (home, end) = (pressed(Key::Home), pressed(Key::End));
+            match (left, right, home, end) {
+                (true, ..) => Some(gallery_step(index, count, -1)),
+                (_, true, ..) => Some(gallery_step(index, count, 1)),
+                (_, _, true, _) => Some(0),
+                (_, _, _, true) => Some(last),
+                _ => None,
+            }
+        });
+        if let Some(target) = target {
+            index = target;
+            // egui also moves the keyboard focus with the arrows; left alone
+            // it would wander to some button that Enter then presses.
+            ui.memory_mut(|m| m.move_focus(egui::FocusDirection::None));
+        }
+    }
+    if let Some(caption) = images.get(index).and_then(|i| i.caption.as_deref()) {
+        ui.vertical_centered(|ui| {
+            let text = RichText::new(caption).font(shell::label(14.5)).color(shell::IVORY);
+            ui.add(egui::Label::new(text).truncate()).on_hover_text(caption);
+        });
+    }
+    cache.gallery.insert(id.to_string(), index);
+    if let Some(image) = images.get(index) {
+        picture(ui, cache, cfg, &image.source);
+    }
+}
+
 fn message(ui: &mut Ui, body: &str, level: Level) {
     let label = match level {
-        Level::Info => "● INFO",
-        Level::Success => "✔ SUCCESS",
-        Level::Warning => "⚠ WARNING",
-        Level::Error => "✖ ERROR",
+        Level::Info => "Información",
+        Level::Success => "✔ Listo",
+        Level::Warning => "⚠ Atención",
+        Level::Error => "✖ Error",
     };
     let color = theme::level_color(level);
     let strong = ui.visuals().widgets.active.fg_stroke.color;
-    if size::is_headline(body) {
+    if is_headline(body) {
         // A short message is the whole point: large and centred.
         let body = body.trim();
         let fitted = (ui.available_width() * 1.9 / body.chars().count().max(1) as f32).clamp(18.0, 34.0);
@@ -252,7 +327,7 @@ pub fn error(ui: &mut Ui, message: &str) {
 fn qr(ui: &mut Ui, data: &str) {
     let matrix = match Matrix::encode_with_quiet(data, QR_QUIET) {
         Ok(m) => m,
-        Err(e) => return error(ui, &format!("Cannot encode QR: {e}")),
+        Err(e) => return error(ui, &format!("No se puede dibujar el QR: {e}")),
     };
     let caption_height = 40.0;
     let area = ui.available_size();
@@ -265,7 +340,7 @@ fn qr(ui: &mut Ui, data: &str) {
     ui.vertical_centered(|ui| {
         let (rect, _) = ui.allocate_exact_size(vec2(side, side), Sense::hover());
         // Always dark on light, whatever the theme.
-        ui.painter().rect_filled(rect, f32::from(theme::CARD_RADIUS), Color32::WHITE);
+        ui.painter().rect_filled(rect, 11.0, Color32::WHITE);
         for y in 0..matrix.side {
             for x in 0..matrix.side {
                 if matrix.dark(x, y) {
@@ -305,7 +380,7 @@ fn code(ui: &mut Ui, language: Option<&str>, text: &str, cache: &mut Cache) {
     let highlighted = cache.highlighted(text, language, dark);
     let label = match (language, highlighted.is_some()) {
         (Some(language), true) => Some(language.to_string()),
-        (Some(language), false) => Some(format!("{language} · plain text")),
+        (Some(language), false) => Some(format!("{language} · texto sin formato")),
         (None, true) => highlight::syntax_for(None, text).map(|s| s.name.to_lowercase()),
         (None, false) => None,
     };
@@ -338,7 +413,7 @@ fn diagram_view(
     let (texture, natural) = match cache.diagram(&ctx, k, background, svg) {
         Ok((texture, natural)) => (texture.clone(), *natural),
         Err(e) => {
-            error(ui, &format!("Cannot draw the diagram: {e}"));
+            error(ui, &format!("No se puede dibujar el diagrama: {e}"));
             if !source.is_empty() {
                 ui.add_space(8.0);
                 ScrollArea::both().auto_shrink(false).show(ui, |ui| {
@@ -352,31 +427,16 @@ fn diagram_view(
 }
 
 /// A picture that can be zoomed (wheel, or the buttons) and moved (drag).
-/// It starts fitted to the space; "Fit" or a double-click brings that back.
+/// It starts fitted to the space; a double-click brings that back.
 /// `max_fit` caps how much fitting may enlarge it.
 fn zoomable(ui: &mut Ui, scene: &mut Option<SceneState>, k: u64, texture: &TextureHandle, natural: egui::Vec2, max_fit: Option<f32>) {
+    const RADIUS: f32 = 11.0;
     let state = scene.filter(|s| s.key == k).unwrap_or(SceneState { key: k, view: None, picture: None });
     let mut rect = state.view.unwrap_or(Rect::NOTHING);
     let mut moved = state.view.is_some();
-    let mut zoom = None;
-    ui.horizontal(|ui| {
-        if ui.small_button("Fit").on_hover_text("Show it whole (double-click)").clicked() {
-            rect = Rect::NOTHING;
-            moved = false;
-        }
-        if ui.small_button("1:1").on_hover_text("Actual size").clicked() {
-            zoom = Some(0.0);
-        }
-        if ui.small_button("−").on_hover_text("Zoom out").clicked() {
-            zoom = Some(1.25);
-        }
-        if ui.small_button("+").on_hover_text("Zoom in").clicked() {
-            zoom = Some(0.8);
-        }
-        ui.weak("Wheel: zoom · Drag: move");
-    });
-    ui.add_space(4.0);
-    let area = ui.available_size();
+    let well = ui.available_rect_before_wrap();
+    let area = well.size();
+    ui.painter().rect_filled(well, RADIUS, shell::WELL);
     if rect == Rect::NOTHING
         && let Some(picture) = state.picture
     {
@@ -386,16 +446,11 @@ fn zoomable(ui: &mut Ui, scene: &mut Option<SceneState>, k: u64, texture: &Textu
         let scale = max_fit.map_or(fit, |m| fit.min(m));
         rect = Rect::from_center_size(picture.center(), area / scale.max(0.01));
     }
-    match zoom {
-        // 1:1 — one picture point per screen point.
-        Some(0.0) => rect = Rect::from_center_size(rect.center(), area),
-        Some(factor) => rect = Rect::from_center_size(rect.center(), rect.size() * factor),
-        None => {}
-    }
-    moved |= zoom.is_some();
     let first = state.picture.is_none();
+    // The corners are rounded on screen, so undo the scene's scale.
+    let corner = if first { 0.0 } else { (RADIUS * rect.width() / area.x.max(1.0)).min(255.0) };
     let response = egui::Scene::new().zoom_range(0.02..=16.0).scroll_zooms(true).show(ui, &mut rect, |ui| {
-        ui.add(egui::Image::new((texture.id(), natural))).rect
+        ui.add(egui::Image::new((texture.id(), natural)).corner_radius(corner as u8)).rect
     });
     moved |= response.response.changed() || response.response.dragged();
     if response.response.double_clicked() {
@@ -405,8 +460,55 @@ fn zoomable(ui: &mut Ui, scene: &mut Option<SceneState>, k: u64, texture: &Textu
         // Drawn once to learn where the picture is; fit it on the next frame.
         moved = false;
         ui.ctx().request_repaint();
+    } else if ui.is_enabled() && (moved || ui.ctx().pointer_hover_pos().is_some_and(|at| well.contains(at))) {
+        // Only while the user is at it. The scene is a layer of its own, so
+        // its buttons need another one to be above the picture.
+        let place = egui::Area::new(ui.scope_id().with("zoom")).order(egui::Order::Middle);
+        let at = well.right_top() + vec2(-ZOOM_KEYS.x - 10.0, 10.0);
+        match place.fixed_pos(at).show(ui.ctx(), |ui| zoom_keys(ui, area.x / rect.width())).inner {
+            Some(Zoom::Fit) => moved = false,
+            // One picture point per screen point.
+            Some(Zoom::Actual) => (rect, moved) = (Rect::from_center_size(rect.center(), area), true),
+            Some(Zoom::By(factor)) => (rect, moved) = (Rect::from_center_size(rect.center(), rect.size() * factor), true),
+            None => {}
+        }
     }
     *scene = Some(SceneState { key: k, view: moved.then_some(rect), picture: Some(response.inner) });
+}
+
+enum Zoom {
+    Fit,
+    Actual,
+    By(f32),
+}
+
+const ZOOM_KEYS: egui::Vec2 = vec2(144.0, 32.0);
+
+/// The zoom buttons, in the corner of the picture.
+fn zoom_keys(ui: &mut Ui, scale: f32) -> Option<Zoom> {
+    let (bar, _) = ui.allocate_exact_size(ZOOM_KEYS, Sense::hover());
+    ui.painter().rect_filled(bar, 16, shell::SCREEN.gamma_multiply(0.92));
+    ui.painter().rect_stroke(bar, 16, Stroke::new(1.0, shell::EDGE), egui::StrokeKind::Inside);
+    let mut zoom = None;
+    let mut button = |ui: &mut Ui, x: f32, icon: &'static str, hint: &str, what: Zoom| {
+        let rect = Rect::from_center_size(bar.left_center() + vec2(x, 0.0), vec2(26.0, 26.0));
+        let id = ui.scope_id().with(icon);
+        if shell::icon_button(ui, rect, id, icon, hint).clicked() {
+            zoom = Some(what);
+        }
+    };
+    button(ui, 18.0, "minus", "Alejar (rueda)", Zoom::By(1.25));
+    button(ui, 98.0, "plus", "Acercar (rueda)", Zoom::By(0.8));
+    button(ui, 126.0, "fit", "Ver entera (doble clic)", Zoom::Fit);
+    let percent = Rect::from_center_size(bar.left_center() + vec2(58.0, 0.0), vec2(48.0, 26.0));
+    let actual = ui.interact(percent, ui.scope_id().with("actual"), Sense::click());
+    actual.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, "Tamaño real"));
+    let color = if actual.hovered() { shell::IVORY } else { shell::DIM };
+    ui.painter().text(percent.center(), Align2::CENTER_CENTER, format!("{:.0}%", scale * 100.0), shell::label(13.5), color);
+    if actual.on_hover_text("Tamaño real").clicked() {
+        zoom = Some(Zoom::Actual);
+    }
+    zoom
 }
 
 fn player_view(ui: &mut Ui, cache: &mut Cache, cfg: &Config, source: &str, kind: Kind) {
@@ -424,7 +526,7 @@ fn player_view(ui: &mut Ui, cache: &mut Cache, cfg: &Config, source: &str, kind:
     }
     let Some((_, Ok(player))) = &mut cache.media else {
         if let Some((_, Err(e))) = &cache.media {
-            error(ui, &format!("Cannot play this {}: {e}", if kind == Kind::Video { "video" } else { "audio" }));
+            error(ui, &format!("No se puede reproducir este {}: {e}", if kind == Kind::Video { "vídeo" } else { "audio" }));
         }
         return;
     };
@@ -446,7 +548,8 @@ fn player_view(ui: &mut Ui, cache: &mut Cache, cfg: &Config, source: &str, kind:
         player.seek(player.position() + step);
     }
 
-    let controls = 44.0;
+    // The gaps around the buttons, and the buttons.
+    let controls = 58.0;
     let area = ui.available_size() - vec2(0.0, controls);
     match kind {
         Kind::Video => {
@@ -524,7 +627,7 @@ fn waveform(ui: &mut Ui, player: &mut Player, area: egui::Vec2) {
 fn transport(ui: &mut Ui, player: &mut Player) {
     ui.horizontal(|ui| {
         let icon = if player.playing { "⏸" } else { "▶" };
-        let hint = if player.playing { "Pause (Space)" } else { "Play (Space)" };
+        let hint = if player.playing { "Pausa (Espacio)" } else { "Reproducir (Espacio)" };
         if ui.add(egui::Button::new(RichText::new(icon).size(18.0)).min_size(vec2(40.0, 32.0))).on_hover_text(hint).clicked() {
             player.toggle();
         }
@@ -553,7 +656,7 @@ fn transport(ui: &mut Ui, player: &mut Player) {
                 player.set_volume(volume);
             }
         } else {
-            ui.weak("no sound device");
+            ui.weak("sin dispositivo de sonido");
         }
     });
 }
@@ -568,18 +671,18 @@ fn secret_view(ui: &mut Ui, artifact: &Artifact, name: &str, prompt: Option<&str
     }
     match artifact.response.as_deref() {
         Some("saved") => {
-            ui.label(RichText::new(format!("✔ Saved in the Windows Credential Manager as {target}.")).size(15.0));
-            ui.weak("The agent can use it now; the value was never shown to it.");
+            ui.label(RichText::new(format!("✔ Guardado en el Administrador de credenciales de Windows como {target}.")).size(15.0));
+            ui.weak("El agente ya puede usarlo, sin haber visto el valor.");
             return;
         }
         Some("declined") => {
-            ui.label(RichText::new("✖ You chose not to share this secret.").size(15.0));
+            ui.label(RichText::new("✖ Decidiste no compartir este secreto.").size(15.0));
             return;
         }
         _ => {}
     }
     if !secrets::is_supported() {
-        error(ui, "Secrets are kept in the Windows Credential Manager, which this system does not have.");
+        error(ui, "Los secretos se guardan en el Administrador de credenciales de Windows, que este sistema no tiene.");
         return;
     }
     let shown = (artifact.id.clone(), artifact.revision);
@@ -589,37 +692,37 @@ fn secret_view(ui: &mut Ui, artifact: &Artifact, name: &str, prompt: Option<&str
     }
     let form = cache.secret.as_mut().expect("just filled");
     ui.horizontal(|ui| {
-        ui.weak("Stored as");
+        ui.weak("Se guarda como");
         ui.label(RichText::new(&target).monospace());
     });
     if form.exists {
-        ui.colored_label(theme::level_color(Level::Warning), "A secret with this name already exists; saving replaces it.");
+        ui.colored_label(theme::level_color(Level::Warning), "Ya hay un secreto con este nombre; si guardas, se reemplaza.");
     }
     ui.add_space(8.0);
     let edit = ui.add(
         egui::TextEdit::singleline(&mut form.value)
             .password(!form.reveal)
-            .hint_text("Paste or type the secret")
+            .hint_text("Pega o escribe el secreto")
             .desired_width(ui.available_width().min(520.0)),
     );
     if !form.focused {
         edit.request_focus();
         form.focused = true;
     }
-    ui.checkbox(&mut form.reveal, "Show");
+    ui.checkbox(&mut form.reveal, "Mostrar");
     ui.add_space(10.0);
     let submit = edit.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
     ui.horizontal(|ui| {
-        let save = ui.add_enabled(!form.value.is_empty(), egui::Button::new("Save in Windows").min_size(vec2(130.0, 32.0)));
+        let save = ui.add_enabled(!form.value.is_empty(), egui::Button::new("Guardar en Windows").min_size(vec2(130.0, 32.0)));
         if save.clicked() || (submit && !form.value.is_empty()) {
             intents.push(Intent::SaveSecret);
         }
-        if ui.add(egui::Button::new("Don't share").min_size(vec2(110.0, 32.0))).clicked() {
+        if ui.add(egui::Button::new("No compartir").min_size(vec2(110.0, 32.0))).clicked() {
             intents.push(Intent::DeclineSecret);
         }
     });
     ui.add_space(8.0);
-    ui.weak("The value goes straight to the Credential Manager (encrypted for your Windows user). The agent is only told that it is there.");
+    ui.weak("El valor va directo al Administrador de credenciales, cifrado con tu usuario de Windows. Al agente solo se le dice que está ahí.");
 }
 
 fn table(ui: &mut Ui, columns: &[String], rows: &[Vec<String>]) {
@@ -682,7 +785,7 @@ fn line(ui: &mut Ui, points: &[ChartPoint], unit: &str) {
         pos2(x, plot.bottom() - ((value - min) / span) as f32 * plot.height())
     };
     let path: Vec<_> = points.iter().enumerate().map(|(i, p)| place(i, p.value)).collect();
-    let color = ui.visuals().selection.bg_fill;
+    let color = theme::kind_color("chart");
     let text = ui.visuals().text_color();
     let painter = ui.painter();
     for &point in &path {
@@ -691,8 +794,8 @@ fn line(ui: &mut Ui, points: &[ChartPoint], unit: &str) {
     painter.line(path, Stroke::new(2.0, color));
 
     let font = FontId::proportional(12.0);
-    painter.text(rect.left_top(), Align2::LEFT_TOP, format!("max {}", number(max, unit)), font.clone(), text);
-    painter.text(rect.right_top(), Align2::RIGHT_TOP, format!("min {}", number(min, unit)), font.clone(), text);
+    painter.text(rect.left_top(), Align2::LEFT_TOP, format!("máx {}", number(max, unit)), font.clone(), text);
+    painter.text(rect.right_top(), Align2::RIGHT_TOP, format!("mín {}", number(min, unit)), font.clone(), text);
     if let (Some(first), Some(last)) = (points.first(), points.last()) {
         painter.text(rect.left_bottom(), Align2::LEFT_BOTTOM, &first.label, font.clone(), text);
         painter.text(rect.right_bottom(), Align2::RIGHT_BOTTOM, &last.label, font, text);
@@ -717,6 +820,18 @@ pub struct Block {
     /// The fence's language, which picks the highlighting; `mermaid` fences
     /// are drawn as diagrams.
     pub language: Option<String>,
+    /// How many lists it is inside of.
+    pub indent: usize,
+    /// It opens a list item: its first span is the bullet or number.
+    pub item: bool,
+    pub table: Option<TableBlock>,
+}
+
+#[derive(Debug, Default, PartialEq)]
+pub struct TableBlock {
+    align: Vec<Alignment>,
+    /// The header, then the body; each cell is a list of styled pieces.
+    pub rows: Vec<Vec<Vec<(String, Inline)>>>,
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq)]
@@ -738,13 +853,13 @@ pub fn markdown_blocks(source: &str) -> Vec<Block> {
     let mut lists: Vec<Option<u64>> = Vec::new();
     let mut links: Vec<String> = Vec::new();
     let mut quotes = 0usize;
+    let mut table: Option<TableBlock> = None;
 
     fn flush(blocks: &mut Vec<Block>, block: &mut Block) {
         if !block.spans.is_empty() {
             blocks.push(std::mem::take(block));
         }
-        block.code = false;
-        block.language = None;
+        *block = Block::default();
     }
     let push = |block: &mut Block, quotes: usize, text: &str, style: Inline| {
         if block.spans.is_empty() && quotes > 0 {
@@ -755,8 +870,22 @@ pub fn markdown_blocks(source: &str) -> Vec<Block> {
 
     let options = Options::ENABLE_TABLES | Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
     for event in Parser::new_ext(source, options) {
+        // Only blocks of their own get the quote mark, not every table cell.
+        let marks = if table.is_some() { 0 } else { quotes };
+        if block.spans.is_empty() {
+            block.indent = lists.len();
+        }
         match event {
             Event::Start(tag) => match tag {
+                Tag::Table(align) => {
+                    flush(&mut blocks, &mut block);
+                    table = Some(TableBlock { align, rows: Vec::new() });
+                }
+                Tag::TableHead | Tag::TableRow => {
+                    if let Some(table) = &mut table {
+                        table.rows.push(Vec::new());
+                    }
+                }
                 Tag::Heading { level, .. } => {
                     flush(&mut blocks, &mut block);
                     style.heading = match level {
@@ -778,7 +907,7 @@ pub fn markdown_blocks(source: &str) -> Vec<Block> {
                     }
                     if let Some(language) = fence.as_ref().filter(|l| !l.eq_ignore_ascii_case("mermaid")) {
                         let weak = Inline { weak: true, ..Inline::default() };
-                        blocks.push(Block { spans: vec![(language.clone(), weak)], code: false, language: None });
+                        blocks.push(Block { spans: vec![(language.clone(), weak)], indent: lists.len(), ..Block::default() });
                     }
                     block.code = true;
                     block.language = fence;
@@ -798,13 +927,15 @@ pub fn markdown_blocks(source: &str) -> Vec<Block> {
                         }
                         _ => format!("{indent}• "),
                     };
-                    push(&mut block, quotes, &bullet, Inline::default());
+                    push(&mut block, marks, &bullet, Inline::default());
+                    block.indent = lists.len();
+                    block.item = quotes == 0;
                 }
                 Tag::Emphasis => style.emphasis = true,
-                Tag::Strong | Tag::TableHead => style.strong = true,
+                Tag::Strong => style.strong = true,
                 Tag::Strikethrough => style.strike = true,
                 Tag::Link { dest_url, .. } => links.push(dest_url.into_string()),
-                Tag::Image { .. } => push(&mut block, quotes, "[image: ", Inline { weak: true, ..style }),
+                Tag::Image { .. } => push(&mut block, marks, "[image: ", Inline { weak: true, ..style }),
                 _ => {}
             },
             Event::End(tag) => match tag {
@@ -812,12 +943,16 @@ pub fn markdown_blocks(source: &str) -> Vec<Block> {
                     flush(&mut blocks, &mut block);
                     style.heading = 0;
                 }
-                TagEnd::Paragraph | TagEnd::Item | TagEnd::TableRow => flush(&mut blocks, &mut block),
-                TagEnd::TableHead => {
-                    flush(&mut blocks, &mut block);
-                    style.strong = false;
+                TagEnd::Paragraph | TagEnd::Item => flush(&mut blocks, &mut block),
+                TagEnd::TableCell => {
+                    let cell = std::mem::take(&mut block.spans);
+                    if let Some(row) = table.as_mut().and_then(|t| t.rows.last_mut()) {
+                        row.push(cell);
+                    }
                 }
-                TagEnd::TableCell => push(&mut block, quotes, "    ", style),
+                TagEnd::Table => {
+                    blocks.push(Block { table: table.take(), indent: lists.len(), ..Block::default() });
+                }
                 TagEnd::BlockQuote(_) => {
                     flush(&mut blocks, &mut block);
                     quotes = quotes.saturating_sub(1);
@@ -838,30 +973,37 @@ pub fn markdown_blocks(source: &str) -> Vec<Block> {
                 TagEnd::Strikethrough => style.strike = false,
                 TagEnd::Link => {
                     if let Some(url) = links.pop() {
-                        push(&mut block, quotes, &format!(" ({url})"), Inline { weak: true, ..style });
+                        push(&mut block, marks, &format!(" ({url})"), Inline { weak: true, ..style });
                     }
                 }
-                TagEnd::Image => push(&mut block, quotes, "]", Inline { weak: true, ..style }),
+                TagEnd::Image => push(&mut block, marks, "]", Inline { weak: true, ..style }),
                 _ => {}
             },
-            Event::Text(text) => push(&mut block, quotes, &text, style),
-            Event::Code(text) => push(&mut block, quotes, &text, Inline { code: true, ..style }),
+            Event::Text(text) => push(&mut block, marks, &text, style),
+            Event::Code(text) => push(&mut block, marks, &text, Inline { code: true, ..style }),
+            // The usual way to break a line inside a table cell.
+            Event::InlineHtml(tag) if table.is_some() && is_line_break(&tag) => push(&mut block, marks, "\n", style),
             Event::Html(text) | Event::InlineHtml(text) => {
-                push(&mut block, quotes, &text, Inline { weak: true, ..style })
+                push(&mut block, marks, &text, Inline { weak: true, ..style })
             }
-            Event::SoftBreak => push(&mut block, quotes, " ", style),
-            Event::HardBreak => push(&mut block, quotes, "\n", style),
+            Event::SoftBreak => push(&mut block, marks, " ", style),
+            Event::HardBreak => push(&mut block, marks, "\n", style),
             Event::Rule => {
                 flush(&mut blocks, &mut block);
                 // An empty block is drawn as a separator line.
                 blocks.push(Block::default());
             }
-            Event::TaskListMarker(done) => push(&mut block, quotes, if done { "☑ " } else { "☐ " }, style),
+            Event::TaskListMarker(done) => push(&mut block, marks, if done { "☑ " } else { "☐ " }, style),
             _ => {}
         }
     }
     flush(&mut blocks, &mut block);
     blocks
+}
+
+pub(crate) fn is_line_break(tag: &str) -> bool {
+    let name = tag.trim_start_matches('<').trim_end_matches('>').trim_end_matches('/').trim();
+    name.eq_ignore_ascii_case("br")
 }
 
 /// A fenced code block: a Mermaid diagram, or highlighted code.
@@ -879,7 +1021,7 @@ fn fenced(ui: &mut Ui, block: &Block, cache: &mut Cache) -> bool {
                 ui.add(egui::Image::new((texture.id(), *natural * scale)).corner_radius(theme::RADIUS));
             }
             Err(e) => {
-                error(ui, &format!("Cannot draw the diagram: {e}"));
+                error(ui, &format!("No se puede dibujar el diagrama: {e}"));
                 return false;
             }
         }
@@ -903,55 +1045,181 @@ fn fenced(ui: &mut Ui, block: &Block, cache: &mut Cache) -> bool {
     true
 }
 
-fn markdown(ui: &mut Ui, source: &str, cache: &mut Cache) {
-    for block in markdown_blocks(source) {
-        if block.spans.is_empty() {
-            ui.separator();
-            continue;
+/// Styled text as one layout job. `code` is a whole code block, whose
+/// background is already there.
+fn inline_job(ui: &Ui, spans: &[(String, Inline)], code: bool, header: bool) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    let visuals = ui.visuals();
+    for (text, style) in spans {
+        let size = match style.heading {
+            1 => 24.0,
+            2 => 20.0,
+            3 => 17.0,
+            _ => 14.5,
+        };
+        let mut rich = RichText::new(text).size(size);
+        if style.strong || style.heading > 0 || header {
+            rich = rich.strong().color(visuals.strong_text_color());
         }
-        if block.code && fenced(ui, &block, cache) {
-            continue;
+        if style.emphasis {
+            rich = rich.italics();
         }
-        let mut job = LayoutJob::default();
-        for (text, style) in &block.spans {
-            let visuals = ui.visuals();
-            let size = match style.heading {
-                1 => 24.0,
-                2 => 20.0,
-                3 => 17.0,
-                _ => 14.5,
-            };
-            let mut rich = RichText::new(text).size(size);
-            if style.strong || style.heading > 0 {
-                rich = rich.strong().color(visuals.strong_text_color());
+        if style.strike {
+            rich = rich.strikethrough();
+        }
+        if style.weak {
+            rich = rich.weak();
+        }
+        if style.code {
+            rich = rich.monospace().size(13.5);
+            if !code {
+                rich = rich.code();
             }
-            if style.emphasis {
-                rich = rich.italics();
+        }
+        rich.append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
+    }
+    job
+}
+
+/// A table with aligned columns whose long cells wrap. One that cannot fit
+/// even so scrolls sideways.
+fn table_block(ui: &mut Ui, table: &TableBlock, id: usize) {
+    let columns = table.rows.first().map_or(0, Vec::len);
+    if columns == 0 {
+        return;
+    }
+    let pad = vec2(12.0, 7.0);
+    let width_of = |ui: &Ui, mut job: LayoutJob| {
+        job.wrap.max_width = f32::INFINITY;
+        ui.fonts_mut(|f| f.layout_job(job)).size().x.ceil() + 1.0
+    };
+    let mut natural = vec![0.0f32; columns];
+    let mut minimum = vec![0.0f32; columns];
+    for (r, row) in table.rows.iter().enumerate() {
+        for (c, cell) in row.iter().enumerate().take(columns) {
+            natural[c] = natural[c].max(width_of(ui, inline_job(ui, cell, false, r == 0)));
+            let longest = cell
+                .iter()
+                .flat_map(|(text, style)| text.split_whitespace().map(move |word| (word, style)))
+                .max_by_key(|(word, _)| word.chars().count());
+            if let Some((word, style)) = longest {
+                // A long URL may be cut; it must not push the rest out of sight.
+                let word = width_of(ui, inline_job(ui, &[(word.to_string(), *style)], false, r == 0)).min(220.0);
+                minimum[c] = minimum[c].max(word);
             }
-            if style.strike {
-                rich = rich.strikethrough();
-            }
-            if style.weak {
-                rich = rich.weak();
-            }
-            if style.code {
-                rich = rich.monospace().size(13.5);
-                if !block.code {
-                    rich = rich.code();
+        }
+    }
+    let widths = fit_columns(&natural, &minimum, ui.available_width() - pad.x * 2.0 * columns as f32);
+    let total: f32 = widths.iter().map(|w| w + pad.x * 2.0).sum();
+    let border = ui.visuals().widgets.noninteractive.bg_stroke;
+    let header_fill = ui.visuals().code_bg_color;
+    let stripe = ui.visuals().faint_bg_color;
+
+    ScrollArea::horizontal().id_salt(("table", id)).show(ui, |ui| {
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 0.0;
+            let top = ui.cursor().min;
+            for (r, row) in table.rows.iter().enumerate() {
+                let cells: Vec<_> = (0..columns)
+                    .map(|c| {
+                        let mut job = inline_job(ui, row.get(c).map_or(&[][..], Vec::as_slice), false, r == 0);
+                        job.wrap.max_width = widths[c];
+                        let size = ui.fonts_mut(|f| f.layout_job(job.clone())).size();
+                        (job, size)
+                    })
+                    .collect();
+                let height = cells.iter().map(|(_, size)| size.y).fold(0.0, f32::max) + pad.y * 2.0;
+                let (rect, _) = ui.allocate_exact_size(vec2(total, height), Sense::hover());
+                // Long tables: only what is on screen becomes widgets.
+                if !ui.is_rect_visible(rect) {
+                    continue;
+                }
+                let fill = if r == 0 { header_fill } else if r % 2 == 0 { stripe } else { Color32::TRANSPARENT };
+                ui.painter().rect_filled(rect, 0.0, fill);
+                if r > 0 {
+                    ui.painter().hline(rect.x_range(), rect.top(), border);
+                }
+                let mut x = rect.left();
+                for (c, (job, size)) in cells.into_iter().enumerate() {
+                    if c > 0 {
+                        ui.painter().vline(x, rect.y_range(), border);
+                    }
+                    let free = (widths[c] - size.x).max(0.0);
+                    let shift = match table.align.get(c) {
+                        Some(Alignment::Center) => free / 2.0,
+                        Some(Alignment::Right) => free,
+                        _ => 0.0,
+                    };
+                    let place = Rect::from_min_size(pos2(x + pad.x + shift, rect.top() + pad.y), vec2(widths[c] - shift, size.y));
+                    let layout = egui::Layout::top_down(egui::Align::Min);
+                    let mut cell = ui.new_child(egui::UiBuilder::new().id_salt((r, c)).max_rect(place).layout(layout));
+                    cell.label(job);
+                    x += widths[c] + pad.x * 2.0;
                 }
             }
-            rich.append_to(&mut job, ui.style(), egui::FontSelection::Default, egui::Align::Center);
+            let outline = Rect::from_min_max(top, pos2(top.x + total, ui.cursor().min.y));
+            ui.painter().rect_stroke(outline, 0.0, border, egui::StrokeKind::Inside);
+        });
+    });
+    ui.add_space(4.0);
+}
+
+/// Space each list level moves its text to the right; bullets sit in it.
+const LIST_INDENT: f32 = 24.0;
+
+fn markdown(ui: &mut Ui, source: &str, cache: &mut Cache) {
+    for (id, block) in markdown_blocks(source).iter().enumerate() {
+        if block.indent == 0 {
+            markdown_block(ui, block, id, cache);
+            continue;
         }
-        if block.code {
-            egui::Frame::group(ui.style()).fill(ui.visuals().code_bg_color).show(ui, |ui| {
-                ui.set_min_width(ui.available_width());
-                ui.label(job);
+        // Text that wraps stays to the right of its bullet.
+        ui.horizontal_top(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.0;
+            let marker = block.item.then(|| block.spans.split_first()).flatten();
+            let levels = if marker.is_some() { block.indent - 1 } else { block.indent };
+            ui.add_space(levels as f32 * LIST_INDENT);
+            let rest = match marker {
+                Some(((text, style), rest)) => {
+                    let start = ui.cursor().left();
+                    ui.label(inline_job(ui, &[(text.trim().to_string(), *style)], false, false));
+                    ui.add_space((LIST_INDENT - (ui.cursor().left() - start)).max(6.0));
+                    Some(rest)
+                }
+                None => None,
+            };
+            ui.vertical(|ui| match rest {
+                Some(rest) => {
+                    ui.label(inline_job(ui, rest, false, false));
+                }
+                None => markdown_block(ui, block, id, cache),
             });
-        } else {
-            ui.label(job);
-        }
-        ui.add_space(4.0);
+        });
+        ui.add_space(2.0);
     }
+}
+
+fn markdown_block(ui: &mut Ui, block: &Block, id: usize, cache: &mut Cache) {
+    if let Some(table) = &block.table {
+        return table_block(ui, table, id);
+    }
+    if block.spans.is_empty() {
+        ui.separator();
+        return;
+    }
+    if block.code && fenced(ui, block, cache) {
+        return;
+    }
+    let job = inline_job(ui, &block.spans, block.code, false);
+    if block.code {
+        egui::Frame::group(ui.style()).fill(ui.visuals().code_bg_color).show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            ui.label(job);
+        });
+    } else {
+        ui.label(job);
+    }
+    ui.add_space(4.0);
 }
 
 #[cfg(test)]
@@ -983,6 +1251,37 @@ mod tests {
         let lines: Vec<String> = blocks.iter().map(text).collect();
         assert_eq!(lines, ["Intro", "flowchart LR\n  A --> B"]);
         assert_eq!(blocks[1].language.as_deref(), Some("mermaid"));
+    }
+
+    #[test]
+    fn tables_keep_their_cells_apart() {
+        let source = "Intro\n\n| **#** | Texto |\n|:-:|---|\n| 1 | con **negrita** y `x` |\n| 2 | uno<br>dos |\n\nFin";
+        let blocks = markdown_blocks(source);
+        assert_eq!(blocks.len(), 3, "{blocks:?}");
+        let table = blocks[1].table.as_ref().unwrap();
+        let cell = |r: usize, c: usize| table.rows[r][c].iter().map(|(t, _)| t.as_str()).collect::<String>();
+        assert_eq!((table.rows.len(), table.rows[0].len()), (3, 2));
+        assert_eq!((cell(0, 0).as_str(), cell(1, 1).as_str(), cell(2, 1).as_str()), ("#", "con negrita y x", "uno\ndos"));
+        assert_eq!(table.align, [Alignment::Center, Alignment::None]);
+        assert!(table.rows[1][1][1].1.strong && !table.rows[1][1][0].1.strong);
+        assert_eq!(text(&blocks[2]), "Fin");
+    }
+
+    #[test]
+    fn list_items_know_their_level() {
+        let blocks = markdown_blocks("1. uno\n\n   sigue\n   - dentro\n\nfuera");
+        let got: Vec<_> = blocks.iter().map(|b| (text(b), b.indent, b.item)).collect();
+        let want = [("1. uno", 1, true), ("sigue", 1, false), ("    • dentro", 2, true), ("fuera", 0, false)];
+        assert_eq!(got, want.map(|(t, i, item)| (t.to_string(), i, item)));
+    }
+
+    #[test]
+    fn galleries_go_both_ways_and_stop_at_the_ends() {
+        assert_eq!(gallery_step(0, 3, 1), 1);
+        assert_eq!(gallery_step(1, 3, -1), 0);
+        assert_eq!(gallery_step(0, 3, -1), 0);
+        assert_eq!(gallery_step(2, 3, 1), 2);
+        assert_eq!(gallery_step(9, 3, 0), 2, "the gallery shrank");
     }
 
     #[test]

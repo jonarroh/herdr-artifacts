@@ -63,7 +63,11 @@ pub fn wipe(value: &mut String) {
 /// Replace every stored secret's value found in `text` with a mask.
 pub fn redact(text: &str, values: &[String]) -> Option<String> {
     let mut out = None::<String>;
-    for value in values.iter().filter(|v| v.chars().count() >= MIN_REDACT_CHARS) {
+    let mut values: Vec<&String> = values.iter().filter(|v| v.chars().count() >= MIN_REDACT_CHARS).collect();
+    // Longest first: when one secret is the start of another, masking the
+    // short one first would leave the rest of the long one readable.
+    values.sort_by_key(|v| std::cmp::Reverse(v.len()));
+    for value in values {
         let current = out.as_deref().unwrap_or(text);
         if current.contains(value.as_str()) {
             out = Some(current.replace(value.as_str(), "••••••"));
@@ -278,6 +282,12 @@ mod imp {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_that_starts_like_another_leaves_no_tail() {
+        let values = ["hunter22".to_string(), "hunter22-and-more".to_string()];
+        assert_eq!(redact("a hunter22-and-more b hunter22", &values).unwrap(), "a •••••• b ••••••");
+    }
 
     #[test]
     fn redaction_masks_long_values_only() {

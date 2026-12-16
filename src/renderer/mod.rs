@@ -10,12 +10,13 @@ pub mod table;
 
 use ratatui::{
     buffer::Buffer,
-    layout::Rect,
+    layout::{Constraint, Layout, Rect},
+    style::{Color, Style},
     text::Line,
     widgets::{Paragraph, Widget, Wrap},
 };
 
-use crate::{config::Config, protocol::Content};
+use crate::{config::Config, interaction::SCROLL_STEP, protocol::Content};
 
 pub use self::image::ImageCache;
 
@@ -23,6 +24,7 @@ pub use self::image::ImageCache;
 pub fn type_icon(kind: &str) -> &'static str {
     match kind {
         "image" => "◩",
+        "gallery" => "❏",
         "qr" => "▦",
         "message" => "●",
         "markdown" => "¶",
@@ -46,6 +48,17 @@ pub fn render(content: &Content, area: Rect, buf: &mut Buffer, scroll: u16, imag
     }
     match content {
         Content::Image { source } => images.render(cfg, source, area, buf),
+        Content::Gallery { images: pictures } => {
+            let index = gallery_index(scroll, pictures.len());
+            let Some(picture) = pictures.get(index) else { return };
+            let caption = picture.caption.as_deref().unwrap_or_default();
+            let [line, picture_area] = Layout::vertical([Constraint::Length(1), Constraint::Min(0)]).areas(area);
+            let label = format!("{}/{}  {caption}  (PgUp / PgDn)", index + 1, pictures.len());
+            Paragraph::new(label).style(Style::new().fg(Color::Gray)).render(line, buf);
+            if !picture_area.is_empty() {
+                images.render(cfg, &picture.source, picture_area, buf);
+            }
+        }
         Content::Qr { data } => qr::render(data, area, buf),
         Content::Message { body, level } => text(message::lines(body, *level), area, buf, scroll, true),
         Content::Markdown { text: md } => text(markdown::lines(md, area.width), area, buf, scroll, true),
@@ -89,6 +102,20 @@ pub fn render(content: &Content, area: Rect, buf: &mut Buffer, scroll: u16, imag
             lines.push(Line::from("Type it in the native window (`proyector open`): it goes to the Windows Credential Manager."));
             text(lines, area, buf, 0, true)
         }
+    }
+}
+
+/// Which picture of a gallery is on screen: each scroll step is one picture.
+fn gallery_index(scroll: u16, count: usize) -> usize {
+    usize::from(scroll / SCROLL_STEP).min(count.saturating_sub(1))
+}
+
+/// The furthest `content` can usefully be scrolled, when that is known. Without
+/// it, scrolling past the last picture would need as many steps back.
+pub fn max_scroll(content: &Content) -> Option<u16> {
+    match content {
+        Content::Gallery { images } => Some(images.len().saturating_sub(1) as u16 * SCROLL_STEP),
+        _ => None,
     }
 }
 

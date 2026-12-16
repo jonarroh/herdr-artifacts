@@ -155,7 +155,7 @@ fn destructive_actions_always_ask_and_repeat_what_is_at_stake() {
     let mut s = session(&home, vec![input]);
     let ask = s.request_action(1).expect("a destructive action is always confirmed");
     assert!(ask.danger);
-    assert!(ask.question.contains("Risk: high") && ask.question.contains("cannot be undone"), "{}", ask.question);
+    assert!(ask.question.contains("Riesgo: alto") && ask.question.contains("No se puede deshacer"), "{}", ask.question);
     s.resolve(&ask, false);
     assert!(events(&home).is_empty(), "answering no sends nothing");
 }

@@ -5,7 +5,10 @@
 //! lost and it shows up the next time the pane is opened.
 
 use std::{
-    env, fs,
+    collections::HashSet,
+    env,
+    ffi::{OsStr, OsString},
+    fs,
     io::{self, IsTerminal, Read},
     path::{Path, PathBuf},
     process::ExitCode,
@@ -20,11 +23,12 @@ use crate::{
     app,
     config::{self, Config},
     error::{Error, Result},
+    extensions,
     gui::{self, launch},
-    secrets,
+    secrets, share,
     protocol::{
         Action, ArtifactInput, ArtifactPatch, Request, Response, Risk,
-        artifact::{ARTIFACT_TYPES, FILE_TYPES, is_store_file_name},
+        artifact::{ARTIFACT_TYPES, FILE_TYPES, file_sources, is_store_file_name},
     },
     storage::{self, Repository},
     terminal::{self, protocol_name},
@@ -44,8 +48,8 @@ pub enum Cmd {
     Window,
     /// Run the viewer inside the terminal
     Tui,
-    /// Publish an artifact: image, qr, message, markdown, table, chart, code,
-    /// mermaid, excalidraw, video, audio, or json
+    /// Publish an artifact: image, gallery, qr, message, markdown, table, chart,
+    /// code, mermaid, excalidraw, video, audio, json, or an installed extension
     Publish(PublishArgs),
     /// Secrets in the Windows Credential Manager: ask the user, use, list, delete
     #[command(subcommand)]
@@ -61,6 +65,14 @@ pub enum Cmd {
     },
     /// Print one artifact as JSON
     Show { id: String },
+    /// Save an artifact as one HTML file, for people without Proyector: it
+    /// opens in any browser, offline. Nothing is uploaded
+    Share {
+        id: String,
+        /// File or folder to write to; defaults to <ID>.html here
+        #[arg(long, short)]
+        output: Option<PathBuf>,
+    },
     /// Print user events (responses to actions)
     Events {
         /// Keep running and print new events as they happen
@@ -76,6 +88,11 @@ pub enum Cmd {
         /// Give up after this many seconds (exit code 2); 0 waits forever
         #[arg(long, default_value_t = 0)]
         timeout: u64,
+    },
+    /// List the installed extensions: types of your own for `publish`
+    Extensions {
+        #[arg(long)]
+        json: bool,
     },
     /// Show paths, limits, IPC state and detected terminal capabilities
     Doctor,
@@ -163,13 +180,18 @@ pub struct Common {
     pub reversible: Option<bool>,
 }
 
-#[derive(Args)]
+#[derive(Args, Default)]
 pub struct PublishArgs {
-    /// image | qr | message | markdown | table | chart | code | mermaid |
-    /// excalidraw | video | audio | json
+    /// image | gallery | qr | message | markdown | table | chart | code |
+    /// mermaid | excalidraw | video | audio | json | an installed extension
     pub kind: String,
     /// Source file (use - for stdin where text is expected)
     pub source: Option<PathBuf>,
+    /// More images, for a gallery
+    pub more: Vec<PathBuf>,
+    /// Caption of a gallery image, in order (repeatable); defaults to its file name
+    #[arg(long = "caption", value_name = "TEXT")]
+    pub captions: Vec<String>,
     #[command(flatten)]
     pub common: Common,
     /// QR payload
@@ -254,13 +276,20 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
         Cmd::Tui => app::run(cfg)?,
         Cmd::Publish(args) => {
             let show = args.show;
+            // A contract may reuse files that are already in the store.
+            let stored_before: HashSet<OsString> =
+                fs::read_dir(cfg.files_dir()).into_iter().flatten().flatten().map(|e| e.file_name()).collect();
             let input = build_input(&cfg, args)?;
-            let ingested = ingested_file(&input);
+            let ingested: Vec<String> = file_sources(&input.kind, &input.content)
+                .into_iter()
+                .filter(|name| !stored_before.contains(OsStr::new(name)))
+                .map(str::to_string)
+                .collect();
             let result = deliver(&cfg, Request::Publish { artifact: input });
             if result.is_err() {
-                // Do not leave an orphan copy behind when the publish failed.
-                if let Some(name) = ingested {
-                    storage::discard_file(&cfg, &name);
+                // Do not leave orphan copies behind when the publish failed.
+                for name in &ingested {
+                    storage::discard_file(&cfg, name);
                 }
             }
             let id = result?.id;
@@ -280,13 +309,34 @@ fn dispatch(cli: Cli) -> Result<ExitCode> {
             let artifact = Repository::open(cfg)?.load(&id)?;
             println!("{}", serde_json::to_string_pretty(&artifact)?);
         }
+        Cmd::Share { id, output } => share_page(cfg, &id, output)?,
         Cmd::Events { follow, artifact } => events(&cfg, follow, artifact.as_deref())?,
         Cmd::Wait { id, timeout } => return wait(&cfg, &id, timeout),
+        Cmd::Extensions { json } => list_extensions(&cfg, json)?,
         Cmd::Doctor => doctor(&cfg)?,
         Cmd::Open { placement } if placement == "window" => launch::open(&cfg, None)?,
         Cmd::Open { placement } => return open_pane(&placement),
     }
     Ok(ExitCode::SUCCESS)
+}
+
+fn share_page(cfg: Config, id: &str, output: Option<PathBuf>) -> Result<()> {
+    let artifact = Repository::open(cfg.clone())?.load(id)?;
+    let mut path = output.unwrap_or_default();
+    if path.as_os_str().is_empty() || path.is_dir() {
+        path.push(format!("{}.html", artifact.id));
+    }
+    let path = std::path::absolute(path)?;
+    // Sharing again refreshes its own page, but `index.html` may be someone's.
+    if path.exists() && !share::is_export(&path) {
+        return Err(Error::Io(format!("{} already exists and is not a shared page; choose another --output", path.display())));
+    }
+    let shared = share::export(&cfg, &artifact, &path)?;
+    for warning in &shared.warnings {
+        eprintln!("warning: {warning}");
+    }
+    println!("{}", json!({"ok": true, "id": artifact.id, "path": shared.path, "bytes": shared.bytes}));
+    Ok(())
 }
 
 /// What happened to a delivered request.
@@ -327,25 +377,134 @@ fn deliver(cfg: &Config, request: Request) -> Result<Delivery> {
     }
 }
 
-fn ingested_file(input: &ArtifactInput) -> Option<String> {
-    FILE_TYPES.contains(&input.kind.as_str()).then(|| input.content.get("source")?.as_str().map(str::to_string)).flatten()
+/// Copy images into the store, all or none, and return the gallery's content.
+fn ingest_gallery<'a>(cfg: &Config, images: impl IntoIterator<Item = (&'a Path, Option<String>)>) -> Result<Value> {
+    let mut stored: Vec<Value> = Vec::new();
+    for (path, caption) in images {
+        match storage::ingest_file(cfg, path) {
+            Ok(name) => stored.push(json!({"source": name, "caption": caption})),
+            Err(e) => {
+                for name in file_sources("gallery", &json!({"images": stored})) {
+                    storage::discard_file(cfg, name);
+                }
+                return Err(e);
+            }
+        }
+    }
+    Ok(json!({"images": stored}))
+}
+
+/// A JSON contract may reference files by path; bring them into the store.
+/// Relative paths are looked up in `base`.
+fn ingest_contract(cfg: &Config, input: &mut ArtifactInput, base: &Path) -> Result<()> {
+    let stored = |name: &str| is_store_file_name(name) && cfg.files_dir().join(name).is_file();
+    if FILE_TYPES.contains(&input.kind.as_str()) {
+        let path = input.content.get("source").and_then(Value::as_str).unwrap_or_default().to_string();
+        if !stored(&path) {
+            input.content = json!({"source": storage::ingest(cfg, &base.join(&path), &input.kind)?});
+        }
+    } else if input.kind == "gallery" {
+        let sources = file_sources("gallery", &input.content);
+        if sources.is_empty() || sources.iter().all(|s| stored(s)) {
+            return Ok(());
+        }
+        let images: Vec<Value> = input.content["images"].as_array().cloned().unwrap_or_default();
+        let images: Vec<(PathBuf, Option<String>)> = images
+            .iter()
+            .map(|image| {
+                let text = |key: &str| image.get(key).and_then(Value::as_str);
+                let source = text("source").unwrap_or_default();
+                let path = if stored(source) { cfg.files_dir().join(source) } else { base.join(source) };
+                (path, text("caption").map(str::to_string))
+            })
+            .collect();
+        input.content = ingest_gallery(cfg, images.iter().map(|(p, c)| (p.as_path(), c.clone())))?;
+    }
+    Ok(())
+}
+
+/// Run the extension that `publish <kind>` names; it answers with a JSON
+/// contract made of built-in types.
+fn run_extension(cfg: &Config, extension: &extensions::Extension, args: &PublishArgs) -> Result<ArtifactInput> {
+    let source = args.source.as_deref().filter(|p| p.as_os_str() != "-");
+    let stdin = match (&args.body, &args.data, args.source.as_deref()) {
+        (Some(text), _, _) | (None, Some(text), _) => text.clone().into_bytes(),
+        (None, None, Some(path)) if source.is_none() => read_text(path, cfg.limits.max_payload_bytes as u64)?.into_bytes(),
+        (None, None, Some(path)) => {
+            let len = fs::metadata(path).map_err(|e| Error::Invalid(format!("cannot read {}: {e}", path.display())))?.len();
+            if len > cfg.limits.max_file_bytes {
+                return Err(Error::TooLarge(format!("{} is {len} bytes, limit is {}", path.display(), cfg.limits.max_file_bytes)));
+            }
+            fs::read(path).map_err(|e| Error::Invalid(format!("cannot read {}: {e}", path.display())))?
+        }
+        (None, None, None) => Vec::new(),
+    };
+    let out = extensions::OutputDir::create(cfg)?;
+    let raw = extension.run(stdin, source, out.path(), cfg.limits.max_payload_bytes)?;
+    let mut input: ArtifactInput = serde_json::from_str(raw.trim())
+        .map_err(|e| Error::Invalid(format!("extension '{}' did not print an artifact: {e}", extension.name)))?;
+    if !ARTIFACT_TYPES.contains(&input.kind.as_str()) {
+        return Err(Error::Invalid(format!(
+            "extension '{}' answered with type '{}', which is not built in ({})",
+            extension.name,
+            input.kind,
+            ARTIFACT_TYPES.join(", ")
+        )));
+    }
+    ingest_contract(cfg, &mut input, out.path())?;
+    if input.title.is_none() {
+        let file = source.and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned());
+        input.title = Some(file.unwrap_or_else(|| extension.name.clone()));
+    }
+    Ok(input)
+}
+
+fn list_extensions(cfg: &Config, as_json: bool) -> Result<()> {
+    let found = extensions::list(cfg);
+    if as_json {
+        let items: Vec<Value> = found
+            .iter()
+            .map(|(name, e)| match e {
+                Ok(e) => json!({"name": name, "description": e.description, "command": e.command}),
+                Err(e) => json!({"name": name, "error": e.to_string()}),
+            })
+            .collect();
+        println!("{}", serde_json::to_string_pretty(&items)?);
+        return Ok(());
+    }
+    if found.is_empty() {
+        println!("no extensions; install them in {}", cfg.extensions_dir().display());
+    }
+    for (name, extension) in &found {
+        match extension {
+            Ok(e) => println!("{name:<20} {}", e.description.as_deref().unwrap_or_default()),
+            Err(e) => println!("{name:<20} not usable: {e}"),
+        }
+    }
+    Ok(())
 }
 
 /// Turn `publish` arguments into an artifact, reading and ingesting files.
 pub fn build_input(cfg: &Config, args: PublishArgs) -> Result<ArtifactInput> {
     let limit = cfg.limits.max_payload_bytes as u64;
     let source = args.source.as_deref();
+    if args.kind != "gallery" && !(args.more.is_empty() && args.captions.is_empty()) {
+        return Err(Error::invalid("only a gallery takes several files and --caption"));
+    }
+    // Before any file is copied, so a typo leaves nothing behind.
+    let actions: Vec<Action> = args.common.actions.iter().map(|s| parse_action(s)).collect::<Result<_>>()?;
+    let extension = match args.kind.as_str() {
+        "json" => None,
+        kind if ARTIFACT_TYPES.contains(&kind) => None,
+        kind => extensions::find(cfg, kind)?,
+    };
     let mut input = if args.kind == "json" {
         let raw = read_text(source.ok_or_else(|| Error::invalid("publish json needs a file (or - for stdin)"))?, limit)?;
         let mut input: ArtifactInput = serde_json::from_str(&raw)?;
-        // A contract may reference a file by path; bring it into the store.
-        if FILE_TYPES.contains(&input.kind.as_str()) {
-            let path = input.content.get("source").and_then(Value::as_str).unwrap_or_default().to_string();
-            if !(is_store_file_name(&path) && cfg.files_dir().join(&path).is_file()) {
-                input.content = json!({"source": storage::ingest(cfg, Path::new(&path), &input.kind)?});
-            }
-        }
+        ingest_contract(cfg, &mut input, Path::new(""))?;
         input
+    } else if let Some(extension) = extension {
+        run_extension(cfg, &extension, &args)?
     } else {
         let text = |what: &str| -> Result<String> {
             match (&args.body, source) {
@@ -358,6 +517,20 @@ pub fn build_input(cfg: &Config, args: PublishArgs) -> Result<ArtifactInput> {
             "image" => {
                 let path = source.ok_or_else(|| Error::invalid("publish image needs a file"))?;
                 json!({"source": storage::ingest_file(cfg, path)?})
+            }
+            "gallery" => {
+                let paths: Vec<&Path> = source.into_iter().chain(args.more.iter().map(PathBuf::as_path)).collect();
+                if paths.is_empty() {
+                    return Err(Error::invalid("publish gallery needs image files"));
+                }
+                if args.captions.len() > paths.len() {
+                    return Err(Error::invalid("there are more --caption than images"));
+                }
+                let images = paths.iter().enumerate().map(|(i, path)| {
+                    let name = path.file_stem().map(|n| n.to_string_lossy().into_owned());
+                    (*path, args.captions.get(i).cloned().or(name))
+                });
+                ingest_gallery(cfg, images)?
             }
             "video" | "audio" => {
                 let path = source.ok_or_else(|| Error::Invalid(format!("publish {} needs a file", args.kind)))?;
@@ -406,11 +579,15 @@ pub fn build_input(cfg: &Config, args: PublishArgs) -> Result<ArtifactInput> {
                 c
             }
             other => {
-                return Err(Error::Invalid(format!("unknown type '{other}' (use {}, or json)", ARTIFACT_TYPES.join(", "))));
+                return Err(Error::Invalid(format!(
+                    "unknown type '{other}' (use {}, json, or an extension installed in {})",
+                    ARTIFACT_TYPES.join(", "),
+                    cfg.extensions_dir().display()
+                )));
             }
         };
         let default_title = source
-            .filter(|p| p.as_os_str() != "-")
+            .filter(|p| p.as_os_str() != "-" && args.kind != "gallery")
             .and_then(|p| p.file_name())
             .map(|n| n.to_string_lossy().into_owned());
         ArtifactInput { kind: args.kind.clone(), title: default_title, content, ..Default::default() }
@@ -424,8 +601,8 @@ pub fn build_input(cfg: &Config, args: PublishArgs) -> Result<ArtifactInput> {
     input.status = c.status.or(input.status);
     input.project_id = c.project.or(input.project_id).or_else(default_project);
     input.agent_id = c.agent.or(input.agent_id).or_else(|| config::env_var("AGENT"));
-    if !c.actions.is_empty() {
-        input.actions = c.actions.iter().map(|s| parse_action(s)).collect::<Result<_>>()?;
+    if !actions.is_empty() {
+        input.actions = actions;
     }
     input.risk = c.risk.as_deref().and_then(Risk::parse).or(input.risk);
     input.reversible = c.reversible.or(input.reversible);
@@ -448,7 +625,9 @@ pub fn build_patch(cfg: &Config, args: UpdateArgs) -> Result<(String, ArtifactPa
         content.insert(text_key.into(), json!(body));
     }
     if let Some(path) = &args.source {
-        if FILE_TYPES.contains(&kind.as_str()) {
+        if kind == "gallery" {
+            return Err(Error::invalid("to change a gallery's images, publish it again with the same --id"));
+        } else if FILE_TYPES.contains(&kind.as_str()) {
             content.insert("source".into(), json!(storage::ingest(cfg, path, &kind)?));
         } else if kind == "excalidraw" {
             let raw = read_text(path, cfg.limits.max_payload_bytes as u64)?;
@@ -515,7 +694,8 @@ fn parse_point(spec: &str) -> Result<Value> {
 /// or quotes (`""` escapes a quote). The first row is the header.
 pub fn parse_csv(raw: &str) -> Result<Value> {
     let mut rows: Vec<Vec<String>> = Vec::new();
-    for line in raw.lines().filter(|l| !l.trim().is_empty()) {
+    // Excel, and the window's own "Descargar", start it with a mark.
+    for line in raw.trim_start_matches('\u{feff}').lines().filter(|l| !l.trim().is_empty()) {
         let mut cells = Vec::new();
         let mut cell = String::new();
         let mut quoted = false;

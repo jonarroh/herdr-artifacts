@@ -89,6 +89,26 @@ pub fn dismiss(repo: &mut Repository, artifact: &Artifact) -> Result<Outcome> {
     Ok(Outcome::Dismissed)
 }
 
+/// Show a file selected in its folder, where the platform has a way to.
+pub fn reveal_file(path: &std::path::Path) -> io::Result<()> {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // Explorer reads its own command line: only the path goes in quotes
+        // (which a Windows path cannot contain).
+        Command::new("explorer.exe").raw_arg(format!("/select,\"{}\"", path.display())).spawn().map(drop)
+    }
+    #[cfg(target_os = "macos")]
+    {
+        Command::new("open").arg("-R").arg(path).spawn().map(drop)
+    }
+    #[cfg(all(unix, not(target_os = "macos")))]
+    {
+        let _ = path;
+        Ok(())
+    }
+}
+
 /// Hand a URL to the platform opener. The URL is passed as a single argv
 /// entry, never through a shell.
 pub fn open_url(url: &str) -> io::Result<()> {
