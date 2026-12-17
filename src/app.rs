@@ -27,7 +27,7 @@ use crate::{
         actions::{self, Outcome},
         clipboard::{self, Method},
     },
-    protocol::{Artifact, ArtifactMeta, Content},
+    protocol::{Artifact, ArtifactMeta, Content, Risk},
     renderer::{self, ImageCache, type_icon},
     storage::Repository,
     terminal::{self, Capabilities, protocol_name},
@@ -243,7 +243,7 @@ impl App {
         let count = self.repo.metas().len();
         let selected = self.selected_artifact();
         let confirm: Vec<bool> =
-            selected.as_ref().map(|a| a.actions.iter().map(|x| x.needs_confirmation()).collect()).unwrap_or_default();
+            selected.as_ref().map(|a| a.actions.iter().map(|x| a.needs_confirmation(x)).collect()).unwrap_or_default();
 
         match self.ui.handle_key(key, count, &confirm) {
             Command::Quit => return true,
@@ -574,6 +574,9 @@ impl App {
             },
         };
         let mut lines: Vec<Line> = question.lines().map(|l| Line::from(l.to_string())).collect();
+        if matches!(pending, Pending::Invoke(_)) && loaded.artifact.risk == Some(Risk::High) {
+            lines.push(Line::styled("High risk", Style::new().fg(Color::Red)));
+        }
         lines.push(Line::default());
         lines.push(Line::from(vec![
             Span::styled("[y]", Style::new().fg(Color::Green)),

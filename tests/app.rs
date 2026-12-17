@@ -208,6 +208,23 @@ fn approve_reject_sends_an_event_to_the_agent() {
 }
 
 #[test]
+fn high_risk_asks_for_unmarked_actions_too() {
+    let home = TempHome::new();
+    let mut app = app(&home, |repo| {
+        let mut a = message("db", "Drop the table?", "users");
+        a.actions = vec![action("yes", "Yes", "respond", json!(null), false)];
+        a.risk = Some(proyector::protocol::Risk::High);
+        repo.publish(a).unwrap();
+    });
+    ch(&mut app, '1');
+    assert_eq!(app.ui.mode, Mode::Confirm(proyector::interaction::Pending::Invoke(0)));
+    assert!(screen(&mut app, 100, 24).contains("High risk"), "the dialog says why it asks");
+    assert!(read_events(&home.cfg, 0).unwrap().0.is_empty());
+    ch(&mut app, 'y');
+    assert_eq!(read_events(&home.cfg, 0).unwrap().0.len(), 1);
+}
+
+#[test]
 fn open_url_always_confirms_and_never_uses_unvalidated_urls() {
     let home = TempHome::new();
     let mut app = app(&home, |repo| {

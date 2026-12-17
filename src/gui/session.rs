@@ -176,7 +176,7 @@ impl Session {
         }
         let artifact = &self.current.as_ref()?.artifact;
         let action = artifact.actions.get(index)?;
-        if !action.needs_confirmation() {
+        if !artifact.needs_confirmation(action) {
             let artifact = artifact.clone();
             self.run(&artifact, Pending::Invoke(index));
             return None;

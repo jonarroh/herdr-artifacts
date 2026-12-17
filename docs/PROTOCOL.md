@@ -39,7 +39,7 @@ Versión del protocolo: `1`.
 | `project_id`, `agent_id`, `status` | string | Opcionales | Hasta 64 caracteres; `status` es texto libre |
 | `content` | objeto | Obligatorio | Según `type`; tamaño máximo `max_payload_bytes` |
 | `actions` | array | Opcional | Hasta 9; ver sección 3 |
-| `risk` | string | Opcional | `low`, `medium` o `high`: qué está en juego si el usuario aprueba |
+| `risk` | string | Opcional | `low`, `medium` o `high`: qué está en juego si el usuario aprueba. Con `high`, todas las acciones piden confirmación |
 | `reversible` | bool | Opcional | Si lo que disparan las acciones se puede deshacer |
 | `updated_at` | RFC 3339 | Lo gestiona el plugin | Presente tras la primera actualización |
 | `revision` | entero | Lo gestiona el plugin | Empieza en 1 y sube con cada cambio. Si el `id` es de un artifact borrado que tuvo eventos, sigue desde la última revisión de esos eventos |
@@ -166,7 +166,7 @@ De 1 a 32 columnas. Cada fila debe tener tantas celdas como columnas. Las celdas
 
 | Tipo | Efecto | Confirmación |
 | --- | --- | --- |
-| `respond` | Emite un evento `action_invoked` | Solo si `confirm` o `danger` es `true` |
+| `respond` | Emite un evento `action_invoked` | Solo si `confirm` o `danger` es `true`, o si el artifact tiene `risk: "high"` |
 | `open_url` | Abre `payload.url` en el navegador y emite el evento | Siempre |
 | `dismiss` | Emite `artifact_dismissed` y borra el artifact | Siempre |
 

@@ -159,3 +159,32 @@ fn destructive_actions_always_ask_and_repeat_what_is_at_stake() {
     s.resolve(&ask, false);
     assert!(events(&home).is_empty(), "answering no sends nothing");
 }
+
+#[test]
+fn high_risk_asks_even_if_the_agent_marked_no_action() {
+    use proyector::protocol::Risk;
+    let home = TempHome::new();
+    let ask_with = |id: &str, risk| ArtifactInput {
+        actions: vec![action("yes", "Yes", "respond", Value::Null, false), action("no", "No", "respond", Value::Null, false)],
+        risk,
+        ..message(id, "Deploy?", "to production")
+    };
+    let mut s = session(&home, vec![ask_with("high", Some(Risk::High))]);
+    for index in 0..2 {
+        let ask = s.request_action(index).expect("every answer asks");
+        assert!(ask.question.contains("Riesgo: alto"), "{}", ask.question);
+        s.resolve(&ask, false);
+    }
+    assert!(events(&home).is_empty(), "nothing is sent without a yes");
+    let ask = s.request_action(0).unwrap();
+    s.resolve(&ask, true);
+    assert_eq!(events(&home), [("action_invoked".to_string(), Some("yes".to_string()))]);
+
+    // Anything less keeps answering with one press.
+    for risk in [None, Some(Risk::Low), Some(Risk::Medium)] {
+        let home = TempHome::new();
+        let mut s = session(&home, vec![ask_with("other", risk)]);
+        assert_eq!(s.request_action(0), None);
+        assert_eq!(events(&home).len(), 1);
+    }
+}

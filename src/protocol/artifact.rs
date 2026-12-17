@@ -96,12 +96,23 @@ fn default_action_type() -> String {
 }
 
 impl Action {
-    pub fn needs_confirmation(&self) -> bool {
+    /// Whether the action asks by itself. What the user runs goes through
+    /// [`Artifact::needs_confirmation`], which also counts the risk.
+    fn asks(&self) -> bool {
         self.confirm || self.danger || self.kind != "respond"
     }
 
     pub fn url(&self) -> Option<&str> {
         self.payload.get("url").and_then(Value::as_str)
+    }
+}
+
+impl Artifact {
+    /// Whether to ask the user before running `action`. With high risk every
+    /// answer asks: only the agent knows which one does the harm, and it may
+    /// have forgotten to mark it.
+    pub fn needs_confirmation(&self, action: &Action) -> bool {
+        action.asks() || self.risk == Some(Risk::High)
     }
 }
 
@@ -799,8 +810,8 @@ mod tests {
         let mut a = base("message", json!({"body": "x"}));
         a.actions = vec![act(json!({"id": "ok", "label": "Aprobar"})), act(json!({"id": "no", "label": "Rechazar", "confirm": true}))];
         a.validate(&l).unwrap();
-        assert!(!a.actions[0].needs_confirmation());
-        assert!(a.actions[1].needs_confirmation());
+        assert!(!a.actions[0].asks());
+        assert!(a.actions[1].asks());
 
         a.actions = vec![act(json!({"id": "ok", "label": "A"})), act(json!({"id": "ok", "label": "B"}))];
         assert!(a.validate(&l).is_err());
@@ -810,7 +821,7 @@ mod tests {
         assert!(a.validate(&l).is_err());
         a.actions = vec![act(json!({"id": "x", "label": "Open", "type": "open_url", "payload": {"url": "https://x.dev"}}))];
         a.validate(&l).unwrap();
-        assert!(a.actions[0].needs_confirmation());
+        assert!(a.actions[0].asks());
     }
 
     #[test]

@@ -101,7 +101,7 @@ Todo lo que publica un agente se trata como no confiable.
 | URLs | Solo `http://` y `https://`, sin espacios, comillas ni credenciales embebidas. Se validan al publicar y otra vez antes de abrir. La URL se pasa como argumento único, sin shell, y siempre pide confirmación. |
 | Acceso al IPC | Unix: socket dentro de un directorio `0700`. Windows: cada petición debe llevar un token de 256 bits guardado en el perfil del usuario; se compara en tiempo constante. |
 | JSON malformado o gigante | Esquema validado con `serde`; las líneas que superan el límite se rechazan. |
-| Acciones sensibles | `open_url`, `dismiss` y cualquier acción con `confirm: true` requieren confirmación. |
+| Acciones sensibles | `open_url`, `dismiss` y cualquier acción con `confirm: true` requieren confirmación. Con `risk: "high"`, todas: solo el agente sabe cuál es la dañina y puede olvidar marcarla. |
 
 Límite conocido: los procesos del mismo usuario se consideran autorizados. Cualquiera de ellos puede leer el token y publicar, igual que puede ejecutar el CLI.
 

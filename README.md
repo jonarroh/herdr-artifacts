@@ -224,7 +224,7 @@ proyector publish message --id drop \
   --action "backup:Respaldar primero" --action "cancel:Cancelar" --action "drop!!:Borrar tabla"
 ```
 
-`--risk` admite `low`, `medium` o `high`; `--reversible`, `true` o `false`. Los dos también existen en `update`.
+`--risk` admite `low`, `medium` o `high`; con `high`, todas las respuestas piden confirmación aunque no lleven `!`. `--reversible`, `true` o `false`. Los dos también existen en `update`.
 
 ### Compartir con quien no tiene Proyector
 
